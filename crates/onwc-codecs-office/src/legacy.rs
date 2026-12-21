@@ -112,8 +112,10 @@ fn doc_text(bytes: Vec<u8>) -> Result<String> {
                 .get(start..start.saturating_add(len * 2))
                 .ok_or_else(|| bad("pieza fuera de rango"))?;
             let units: Vec<u16> = raw
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
                 .collect();
             text.extend(char::decode_utf16(units).map(|r| r.unwrap_or('\u{fffd}')));
         }
@@ -338,8 +340,10 @@ fn walk_text(b: &[u8], list: &[Rec], slide: &mut SlideText, kind: &mut u32, dept
                 let raw = &b[r.start.min(b.len())..r.end.min(b.len())];
                 let s: String = if r.ty == 0x0FA0 {
                     char::decode_utf16(
-                        raw.chunks_exact(2)
-                            .map(|c| u16::from_le_bytes([c[0], c[1]])),
+                        raw.as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|c| u16::from_le_bytes(*c)),
                     )
                     .map(|x| x.unwrap_or('\u{fffd}'))
                     .collect()
