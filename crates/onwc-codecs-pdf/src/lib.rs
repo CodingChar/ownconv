@@ -91,6 +91,10 @@ impl Converter for PdfToDoc {
     fn input_format(&self) -> Format {
         Format::Pdf
     }
+    /// Solo tiene sentido leer un PDF original: así no hay rutas absurdas como PNG → PDF → TXT.
+    fn chainable(&self) -> bool {
+        false
+    }
     fn output_format(&self) -> Format {
         self.to
     }

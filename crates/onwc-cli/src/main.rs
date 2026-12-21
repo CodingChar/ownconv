@@ -270,8 +270,22 @@ enum ShellAction {
 fn run(cli: Cli) -> Result<bool, Error> {
     match cli.cmd {
         Cmd::Formats => {
-            for f in Format::ALL {
-                println!("{:<9} {}", f.name(), f.extensions().join(", "));
+            let reg = registry();
+            for &f in Format::ALL {
+                let to: Vec<String> = onwc_engine::targets(&reg, f)
+                    .iter()
+                    .map(|t| t.name().to_string())
+                    .collect();
+                println!(
+                    "{:<9} {:<22} → {}",
+                    f.name(),
+                    f.extensions().join(", "),
+                    if to.is_empty() {
+                        "—".to_string()
+                    } else {
+                        to.join(", ")
+                    }
+                );
             }
             Ok(true)
         }

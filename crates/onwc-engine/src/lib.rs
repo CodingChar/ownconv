@@ -214,6 +214,18 @@ mod tests {
         // Los extractores solo se ofrecen desde su formato propio.
         assert!(targets(&r, Format::Pdf).contains(&Format::Csv));
         assert!(!targets(&r, Format::Txt).contains(&Format::Csv));
+        // Sin rutas absurdas: una imagen no se «lee» como PDF con texto, y el audio solo va a audio.
+        let png = targets(&r, Format::Png);
+        assert!(png.contains(&Format::Pdf) && png.contains(&Format::Webp));
+        assert!(
+            !png.contains(&Format::Txt) && !png.contains(&Format::Docx),
+            "{png:?}"
+        );
+        assert_eq!(
+            targets(&r, Format::Mp3),
+            [Format::Wav, Format::Flac, Format::Aiff]
+        );
+        assert!(!targets(&r, Format::Docx).contains(&Format::Xlsx));
         // Texto sobre texto: sirve para cambiar codificación.
         assert!(targets(&r, Format::Txt).contains(&Format::Txt));
         assert_eq!(
