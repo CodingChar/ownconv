@@ -3,7 +3,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use onwc_core::{text::LineEnding, Error, Format, Options, Registry};
 use std::{
     fs::{self, File},
-    io::{self, BufRead, BufReader, BufWriter, Write},
+    io::{self, BufRead, BufReader, BufWriter, Cursor, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::atomic::{AtomicUsize, Ordering},
@@ -50,6 +50,9 @@ enum Cmd {
         /// Hoja de cálculo a exportar (nombre o número desde 1).
         #[arg(long)]
         sheet: Option<String>,
+        /// Exporta cada hoja de un libro a su propio archivo (CSV/TSV).
+        #[arg(long, conflicts_with = "sheet")]
+        all_sheets: bool,
         /// Sobrescribe archivos de salida existentes.
         #[arg(long)]
         force: bool,
@@ -80,6 +83,7 @@ struct Job<'a> {
     from: Option<Format>,
     output: Option<&'a Path>,
     many: bool,
+    all_sheets: bool,
     force: bool,
     quiet: bool,
 }
@@ -125,7 +129,7 @@ fn convert_one(job: &Job, input: &str) -> Result<(), Error> {
         })
         .ok_or_else(|| Error::Invalid("indique el formato de destino con --to".into()))?;
     let route = job.reg.route(from, to)?;
-    if !job.quiet {
+    if !job.quiet && !job.all_sheets {
         for (a, b, msg) in route.warnings() {
             eprintln!("aviso ({input}, {a} → {b}): {msg}");
         }
@@ -141,41 +145,65 @@ fn convert_one(job: &Job, input: &str) -> Result<(), Error> {
         out.flush()?;
         return Ok(());
     }
+    if job.all_sheets {
+        if stdin || !matches!(from, Format::Xlsx | Format::Xls | Format::Ods) || !matches!(to, Format::Csv | Format::Tsv) {
+            return Err(Error::Invalid("--all-sheets solo sirve para libros (XLSX, XLS, ODS) hacia CSV o TSV".into()));
+        }
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        for name in onwc_codecs_office::sheets::sheet_names(bytes.clone())? {
+            let safe: String = name.chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
+            let stem = in_path.file_stem().and_then(|s| s.to_str()).unwrap_or("salida");
+            let file = format!("{stem}-{safe}.{}", to.extensions()[0]);
+            // Con --all-sheets, -o es siempre una carpeta.
+            let dest = match job.output {
+                Some(dir) => dir.join(file),
+                None => in_path.with_file_name(file),
+            };
+            let opts = Options { sheet: Some(name), ..job.opts.clone() };
+            write_atomic(job, &route, &mut Cursor::new(&bytes), &dest, in_path, &opts, input)?;
+        }
+        return Ok(());
+    }
     let dest = if stdin && job.output.is_none() {
         return Err(Error::Invalid("con entrada estándar indique -o".into()));
     } else {
         out_path(job, in_path, to)?
     };
-    if !stdin && fs::canonicalize(&dest).ok() == fs::canonicalize(in_path).ok() && dest.exists() {
-        return Err(Error::Invalid(format!(
-            "{}: la salida coincide con la entrada",
-            dest.display()
-        )));
+    write_atomic(job, &route, &mut *reader, &dest, in_path, &job.opts, input)
+}
+
+/// Escribe en un temporal y renombra al terminar; nunca deja medio archivo.
+fn write_atomic(
+    job: &Job,
+    route: &onwc_core::Route,
+    reader: &mut dyn BufRead,
+    dest: &Path,
+    in_path: &Path,
+    opts: &Options,
+    input: &str,
+) -> Result<(), Error> {
+    if input != "-" && fs::canonicalize(dest).ok() == fs::canonicalize(in_path).ok() && dest.exists() {
+        return Err(Error::Invalid(format!("{}: la salida coincide con la entrada", dest.display())));
     }
     if dest.exists() && !job.force {
-        return Err(Error::Invalid(format!(
-            "{}: ya existe (use --force)",
-            dest.display()
-        )));
+        return Err(Error::Invalid(format!("{}: ya existe (use --force)", dest.display())));
     }
     if let Some(dir) = dest.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(dir)?;
     }
-    // Escritura atómica: temporal en la misma carpeta y renombrado final.
     let tmp = dest.with_file_name(format!(
         ".{}.onwc-tmp",
-        dest.file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("salida")
+        dest.file_name().and_then(|s| s.to_str()).unwrap_or("salida")
     ));
     let result = (|| -> Result<(), Error> {
         let mut out = BufWriter::with_capacity(64 * 1024, File::create(&tmp)?);
-        onwc_core::pipeline::run(&route, &mut *reader, &mut out, &job.opts)?;
+        onwc_core::pipeline::run(route, reader, &mut out, opts)?;
         out.flush()?;
         Ok(())
     })();
     match result {
-        Ok(()) => fs::rename(&tmp, &dest)?,
+        Ok(()) => fs::rename(&tmp, dest)?,
         Err(e) => {
             let _ = fs::remove_file(&tmp);
             return Err(e);
@@ -214,6 +242,7 @@ fn run(cli: Cli) -> Result<bool, Error> {
             to_encoding,
             eol,
             sheet,
+            all_sheets,
             force,
             jobs,
             quiet,
@@ -240,6 +269,7 @@ fn run(cli: Cli) -> Result<bool, Error> {
                 from,
                 output: output.as_deref(),
                 many,
+                all_sheets,
                 force,
                 quiet,
             };

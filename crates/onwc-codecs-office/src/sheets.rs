@@ -467,6 +467,25 @@ mod tests {
     }
 
     #[test]
+    fn varias_hojas_en_ambos_formatos() {
+        let t = |s: &str| Cell::Text(s.into());
+        let book = vec![
+            Sheet { name: "Ventas".into(), rows: vec![vec![t("a"), Cell::Number(1.5)], vec![Cell::Empty, Cell::Bool(true)]] },
+            Sheet { name: "Ventas".into(), rows: vec![vec![t("otra")]] },
+        ];
+        for bytes in [write_xlsx(&book).unwrap(), write_ods(&book).unwrap()] {
+            let names = sheet_names(bytes.clone()).unwrap();
+            assert_eq!(names, ["Ventas", "Ventas (2)"]);
+            let all = read_book(bytes.clone(), None).unwrap();
+            assert_eq!(all[0].rows[0], vec![t("a"), Cell::Number(1.5)]);
+            assert_eq!(all[0].rows[1], vec![Cell::Empty, Cell::Bool(true)]);
+            let second = read_book(bytes.clone(), Some("2")).unwrap();
+            assert_eq!(second[0].rows, vec![vec![t("otra")]]);
+            assert!(read_book(bytes, Some("9")).is_err());
+        }
+    }
+
+    #[test]
     fn nombres_de_hoja_validos_y_unicos() {
         let used = vec!["Datos".to_string()];
         assert_eq!(sheet_name("da:tos", &[]), "da_tos");
