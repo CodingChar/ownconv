@@ -32,7 +32,9 @@ Conversiones disponibles (todas locales, en Rust puro):
 - Video: MP4, MOV, MKV y WebM → audio (WAV, FLAC, AIFF): se extrae la primera pista de audio.
 - Audio: WAV, FLAC, AIFF, MP3, OGG Vorbis, AAC/M4A y ALAC se leen; WAV, FLAC y AIFF se escriben.
   Entre formatos sin pérdida el resultado es idéntico muestra a muestra (verificado contra ffmpeg).
-  WAV y AIFF se escriben en streaming; FLAC necesita las muestras en memoria (tope ≈ 1 GiB).
+  La salida se escribe en streaming (FLAC se codifica en paralelo por bloques). La entrada comprimida sí se
+  lee entera en memoria (tope de 1 GiB). Medido con 10 min de estéreo 44,1 kHz: WAV→FLAC 6,6 s y 121 MB;
+  MP3→FLAC 7,5 s y 27 MB; WAV→AIFF 0,7 s.
 
 Fuera de alcance por ahora (sin implementación en Rust puro): escribir presentaciones, OCR,
 imágenes, video, y escribir MP3/AAC/OGG/Opus/WMA (no hay codificadores en Rust puro de calidad suficiente;

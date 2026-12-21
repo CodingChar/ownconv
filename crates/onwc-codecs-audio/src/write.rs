@@ -1,5 +1,5 @@
 //! Escritores WAV, AIFF y FLAC.
-use crate::{Decoded, Info, MAX_FLAC_SAMPLES};
+use crate::{Decoded, Info};
 use flacenc::error::Verify;
 use onwc_core::{Error, Result};
 use std::io::Write;
@@ -133,46 +133,127 @@ pub fn aiff(d: Decoded, info: Info, out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
+/// FLAC en streaming: los bloques se codifican (en paralelo, por lotes) y se guardan ya como bytes;
+/// la cabecera, que necesita el MD5 y los tamaños finales, se escribe al final delante de ellos.
+/// La memoria queda en torno al tamaño del FLAC resultante, no al del audio sin comprimir.
 pub fn flac(d: Decoded, info: Info, out: &mut dyn Write) -> Result<()> {
-    let mut samples: Vec<i32> = Vec::new();
-    d.for_each(info.bits, |chunk| {
-        if samples.len() + chunk.len() > MAX_FLAC_SAMPLES {
-            return Err(Error::Invalid(
-                "el audio es demasiado largo para convertirlo a FLAC con la memoria disponible"
-                    .into(),
-            ));
-        }
-        samples.extend_from_slice(chunk);
-        Ok(())
-    })?;
-    if samples.is_empty() {
-        return Err(Error::Invalid("el audio no tiene muestras".into()));
-    }
+    use flacenc::{
+        bitsink::ByteSink,
+        component::{BitRepr, Stream},
+        encode_fixed_size_frame,
+        source::{Context, Fill, FrameBuf},
+    };
+    let err = |e: &dyn std::fmt::Debug| Error::Invalid(format!("FLAC: {e:?}"));
     let cfg = flacenc::config::Encoder::default()
         .into_verified()
-        .map_err(|e| Error::Invalid(format!("FLAC: {e:?}")))?;
-    let src = flacenc::source::MemSource::from_samples(
-        &samples,
-        info.channels as usize,
-        info.bits as usize,
-        info.rate as usize,
-    );
-    let stream = flacenc::encode_with_fixed_block_size(&cfg, src, cfg.block_size)
-        .map_err(|e| Error::Invalid(format!("FLAC: {e:?}")))?;
-    drop(samples);
-    let mut sink = flacenc::bitsink::ByteSink::new();
-    flacenc::component::BitRepr::write(&stream, &mut sink)
-        .map_err(|e| Error::Invalid(format!("FLAC: {e:?}")))?;
-    let mut bytes = sink.as_slice().to_vec();
-    // La especificación pide que el mínimo de STREAMINFO excluya el último bloque (más corto);
-    // flacenc lo incluye y algunos lectores estrictos, como symphonia, rechazan el archivo.
-    // Con bloque fijo el mínimo es, por tanto, igual al máximo.
-    if bytes.len() > 12 && &bytes[..4] == b"fLaC" && bytes[4] & 0x7f == 0 {
-        let (hi, lo) = (bytes[10], bytes[11]);
-        bytes[8] = hi;
-        bytes[9] = lo;
+        .map_err(|e| err(&e))?;
+    let bs = cfg.block_size;
+    let ch = info.channels as usize;
+    let mut stream =
+        Stream::new(info.rate as usize, ch, info.bits as usize).map_err(|e| err(&e))?;
+    stream
+        .stream_info_mut()
+        .set_block_sizes(bs, bs)
+        .map_err(|e| err(&e))?;
+    let mut ctx = Context::new(info.bits as usize, ch);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, 4);
+    let mut encoded: Vec<u8> = Vec::new();
+    let mut pending: Vec<i32> = Vec::new();
+    let mut batch: Vec<Vec<i32>> = Vec::new();
+    let mut next_frame = 0usize;
+    let mut total_samples = 0usize;
+
+    // Codifica el lote actual en paralelo y agrega sus bytes en orden.
+    let mut flush = |batch: &mut Vec<Vec<i32>>,
+                     stream: &mut Stream,
+                     next_frame: &mut usize|
+     -> Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let first = *next_frame;
+        let si = stream.stream_info().clone();
+        let results: Vec<Result<(flacenc::component::Frame, Vec<u8>)>> = std::thread::scope(|sc| {
+            let handles: Vec<_> = batch
+                .chunks(batch.len().div_ceil(workers))
+                .enumerate()
+                .map(|(ci, chunk)| {
+                    let per = batch.len().div_ceil(workers);
+                    let (cfg, si) = (&cfg, &si);
+                    sc.spawn(move || {
+                        let mut fb = FrameBuf::with_size(ch, bs)
+                            .map_err(|e| Error::Invalid(format!("FLAC: {e:?}")))?;
+                        let mut res = Vec::new();
+                        for (k, block) in chunk.iter().enumerate() {
+                            fb.fill_interleaved(block)
+                                .map_err(|e| Error::Invalid(format!("FLAC: {e:?}")))?;
+                            let frame = encode_fixed_size_frame(cfg, &fb, first + ci * per + k, si)
+                                .map_err(|e| Error::Invalid(format!("FLAC: {e:?}")))?;
+                            let mut sink = ByteSink::new();
+                            frame
+                                .write(&mut sink)
+                                .map_err(|e| Error::Invalid(format!("FLAC: {e:?}")))?;
+                            res.push(Ok((frame, sink.into_inner())));
+                        }
+                        Ok::<_, Error>(res)
+                    })
+                })
+                .collect();
+            let mut all = Vec::new();
+            for h in handles {
+                match h.join() {
+                    Ok(Ok(v)) => all.extend(v),
+                    Ok(Err(e)) => all.push(Err(e)),
+                    Err(_) => all.push(Err(Error::Invalid(
+                        "FLAC: fallo interno al codificar".into(),
+                    ))),
+                }
+            }
+            all
+        });
+        for r in results {
+            let (frame, bytes) = r?;
+            stream.stream_info_mut().update_frame_info(&frame);
+            encoded.extend_from_slice(&bytes);
+        }
+        *next_frame += batch.len();
+        batch.clear();
+        Ok(())
+    };
+
+    d.for_each(info.bits, |chunk| {
+        ctx.fill_interleaved(chunk).map_err(|e| err(&e))?;
+        total_samples += chunk.len() / ch;
+        pending.extend_from_slice(chunk);
+        while pending.len() >= bs * ch {
+            let rest = pending.split_off(bs * ch);
+            batch.push(std::mem::replace(&mut pending, rest));
+            if batch.len() >= workers * 4 {
+                flush(&mut batch, &mut stream, &mut next_frame)?;
+            }
+        }
+        Ok(())
+    })?;
+    if !pending.is_empty() {
+        batch.push(std::mem::take(&mut pending));
     }
-    out.write_all(&bytes)?;
+    flush(&mut batch, &mut stream, &mut next_frame)?;
+    if total_samples == 0 {
+        return Err(Error::Invalid("el audio no tiene muestras".into()));
+    }
+    // `update_frame_info` rebaja el mínimo con el último bloque (más corto); la especificación lo excluye.
+    stream
+        .stream_info_mut()
+        .set_block_sizes(bs, bs)
+        .map_err(|e| err(&e))?;
+    stream.stream_info_mut().set_md5_digest(&ctx.md5_digest());
+    stream.stream_info_mut().set_total_samples(total_samples);
+    let mut head = ByteSink::new();
+    stream.write(&mut head).map_err(|e| err(&e))?;
+    out.write_all(head.as_slice())?;
+    out.write_all(&encoded)?;
     Ok(())
 }
 

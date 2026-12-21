@@ -2,8 +2,7 @@
 //! Los formatos con pérdida (MP3, AAC, OGG, Opus, WMA) solo se leen: no existe un codificador
 //! en Rust puro con calidad suficiente, y se prefiere no ofrecer una conversión mala.
 //!
-//! WAV y AIFF se escriben en streaming (memoria constante); para FLAC hay que tener todas las
-//! muestras en memoria (4 bytes por muestra), con un tope.
+//! WAV, AIFF y FLAC se escriben en streaming: el audio sin comprimir nunca se guarda entero en memoria.
 mod write;
 
 use onwc_core::{Converter, Error, Format, Loss, Options, Registry, Result};
@@ -22,8 +21,22 @@ use symphonia::core::{
 
 /// Tope de memoria de entrada comprimida (el audio sin comprimir no se guarda, salvo en FLAC).
 const MAX_INPUT: u64 = 1 << 30;
-/// Tope de muestras en memoria para FLAC (≈ 1 GiB de i32).
-const MAX_FLAC_SAMPLES: usize = 1 << 28;
+
+/// Bytes de entrada compartidos entre las dos pasadas, sin copiarlos.
+#[derive(Clone)]
+pub struct Shared(Arc<Vec<u8>>);
+
+impl Shared {
+    pub fn new(v: Vec<u8>) -> Self {
+        Self(Arc::new(v))
+    }
+}
+
+impl AsRef<[u8]> for Shared {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
 
 fn bad(e: impl std::fmt::Display) -> Error {
     Error::Invalid(format!("audio no válido o no admitido: {e}"))
@@ -51,8 +64,8 @@ struct Source {
     buf: Vec<i32>,
 }
 
-fn open(data: &Arc<[u8]>, ext: &str) -> Result<Source> {
-    let mss = MediaSourceStream::new(Box::new(Cursor::new(Arc::clone(data))), Default::default());
+fn open(data: &Shared, ext: &str) -> Result<Source> {
+    let mss = MediaSourceStream::new(Box::new(Cursor::new(data.clone())), Default::default());
     let mut hint = Hint::new();
     hint.with_extension(ext);
     let format = symphonia::default::get_probe()
@@ -148,7 +161,7 @@ pub struct Decoded {
 
 /// Abre el audio y determina sus parámetros. Si el contenedor no declara la duración,
 /// hace una primera pasada para contar fotogramas (así WAV/AIFF se escriben sin almacenar nada).
-pub fn decode(data: Arc<[u8]>, ext: &str, need_total: bool) -> Result<Decoded> {
+pub fn decode(data: Shared, ext: &str, need_total: bool) -> Result<Decoded> {
     let mut src = open(&data, ext)?;
     let first = src.next()?.map(<[i32]>::to_vec);
     let (Some(rate), Some(channels)) = (src.rate, src.channels) else {
@@ -207,7 +220,7 @@ impl Decoded {
     }
 }
 
-fn read_input(input: &mut dyn BufRead) -> Result<Arc<[u8]>> {
+fn read_input(input: &mut dyn BufRead) -> Result<Shared> {
     let mut v = Vec::new();
     input.take(MAX_INPUT + 1).read_to_end(&mut v)?;
     if v.len() as u64 > MAX_INPUT {
@@ -215,7 +228,7 @@ fn read_input(input: &mut dyn BufRead) -> Result<Arc<[u8]>> {
             "archivo de audio demasiado grande (más de 1 GiB)".into(),
         ));
     }
-    Ok(v.into())
+    Ok(Shared::new(v))
 }
 
 struct AudioConv {
@@ -280,11 +293,6 @@ pub fn register_all(r: &mut Registry) {
             }
         }
     }
-}
-
-#[doc(hidden)]
-pub fn max_flac_samples() -> usize {
-    MAX_FLAC_SAMPLES
 }
 
 #[cfg(test)]

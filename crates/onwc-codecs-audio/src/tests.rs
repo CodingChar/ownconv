@@ -40,7 +40,7 @@ fn convert(from: Format, to: Format, data: &[u8]) -> Result<Vec<u8>> {
 
 /// Decodifica con el propio decodificador y devuelve (info, muestras a los bits indicados).
 fn read_back(data: &[u8], ext: &str) -> (Info, Vec<i32>) {
-    let d = decode(Arc::from(data), ext, true).unwrap();
+    let d = decode(Shared::new(data.to_vec()), ext, true).unwrap();
     let info = d.info;
     let mut v = Vec::new();
     d.for_each(info.bits, |c| {
