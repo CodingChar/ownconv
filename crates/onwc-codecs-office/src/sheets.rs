@@ -516,12 +516,20 @@ fn _read(_: &mut dyn Read) {}
 
 /// CSV o TSV → bytes de un XLSX (para reutilizar la lectura de celdas).
 pub fn table_to_xlsx(from: Format, input: &mut dyn BufRead) -> Result<Vec<u8>> {
+    table_to_xlsx_with_options(from, input, &Options::default())
+}
+
+pub fn table_to_xlsx_with_options(
+    from: Format,
+    input: &mut dyn BufRead,
+    opts: &Options,
+) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     TableToSheet {
         from,
         to: Format::Xlsx,
     }
-    .convert(input, &mut out, &Options::default())?;
+    .convert(input, &mut out, opts)?;
     Ok(out)
 }
 

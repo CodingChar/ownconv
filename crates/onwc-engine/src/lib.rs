@@ -76,7 +76,7 @@ pub fn sniff(path: &Path) -> Option<Format> {
         }
         [b'I', b'D', b'3', ..] | [0xFF, 0xFB | 0xF3 | 0xF2, ..] => Some(Format::Mp3),
         [0xFF, 0xF1 | 0xF9, ..] => Some(Format::Aac),
-        _ => None,
+        _ => onwc_codecs_image::sniff(h),
     };
     // Un resultado ambiguo (p. ej. M4A frente a MP4 con audio) se resuelve a favor de la extensión.
     match (found, by_ext) {

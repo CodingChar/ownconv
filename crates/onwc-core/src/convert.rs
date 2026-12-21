@@ -4,7 +4,7 @@ use crate::{
     format::Format,
     options::{OptionSpec, Options},
 };
-use std::io::{BufRead, Cursor, Write};
+use std::io::{BufRead, BufReader, Seek, Write};
 
 /// Qué se puede perder al aplicar una conversión.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,11 +159,20 @@ impl Route<'_> {
         v
     }
 
+    // El CSV interno siempre usa comas y UTF-8 sin BOM, independientemente de las
+    // preferencias del usuario para el archivo de origen o destino.
+    fn external_option(&self, key: &str) -> bool {
+        !key.starts_with("csv.")
+            || crate::csv_options(self.from, self.to)
+                .iter()
+                .any(|s| s.key == key)
+    }
+
     /// Opciones declaradas por los pasos de la ruta, sin repetir claves.
     pub fn option_specs(&self) -> Vec<OptionSpec> {
         let mut v: Vec<OptionSpec> = Vec::new();
         for s in self.steps.iter().flat_map(|c| c.options()) {
-            if !v.iter().any(|o| o.key == s.key) {
+            if self.external_option(s.key) && !v.iter().any(|o| o.key == s.key) {
                 v.push(*s);
             }
         }
@@ -203,7 +212,7 @@ impl Route<'_> {
     }
 
     /// Ejecuta la ruta. El primer y último paso van en flujo; los
-    /// intermedios se guardan en memoria.
+    /// intermedios de más de 8 MiB pasan a un temporal anónimo.
     pub fn run(
         &self,
         input: &mut dyn BufRead,
@@ -217,14 +226,18 @@ impl Route<'_> {
             }
             [only] => only.convert(input, output, opts),
             [first, middle @ .., last] => {
-                let mut buf = Vec::new();
-                first.convert(input, &mut buf, opts)?;
+                let mut external = opts.clone();
+                external.values.retain(|k, _| self.external_option(k));
+                let mut buf = tempfile::spooled_tempfile(8 << 20);
+                first.convert(input, &mut buf, &external)?;
                 for step in middle {
-                    let mut next = Vec::new();
-                    step.convert(&mut Cursor::new(&buf), &mut next, opts)?;
+                    buf.rewind()?;
+                    let mut next = tempfile::spooled_tempfile(8 << 20);
+                    step.convert(&mut BufReader::new(buf), &mut next, &external)?;
                     buf = next;
                 }
-                last.convert(&mut Cursor::new(&buf), output, opts)
+                buf.rewind()?;
+                last.convert(&mut BufReader::new(buf), output, &external)
             }
         }
     }

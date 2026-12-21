@@ -88,3 +88,22 @@ fn convierte_un_archivo_con_extension_equivocada() {
     assert!(t.contains("Título") && t.contains("Hola mundo"), "{t}");
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn firmas_de_imagen_sin_extension_y_con_extension_erronea() {
+    let d = tempfile::tempdir().unwrap();
+    for (f, bytes) in [
+        (Format::Png, b"\x89PNG\r\n\x1a\n".as_slice()),
+        (Format::Jpeg, b"\xff\xd8\xff"),
+        (Format::Gif, b"GIF89a"),
+        (Format::Bmp, b"BM"),
+        (Format::Tiff, b"II*\0"),
+        (Format::Webp, b"RIFF1234WEBP"),
+    ] {
+        for name in ["imagen", "falso.txt"] {
+            let path = d.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(detect(&path), Some(f));
+        }
+    }
+}

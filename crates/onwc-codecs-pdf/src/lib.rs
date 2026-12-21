@@ -126,13 +126,24 @@ impl Converter for SheetToPdf {
         Loss::Possible("se imprimen todas las hojas como tablas; se pierden estilos y fórmulas, y las columnas muy anchas se estrechan")
     }
     fn options(&self) -> &'static [OptionSpec] {
-        &PDF_OPTIONS
+        const CSV_PDF: &[OptionSpec] = &[
+            OPT_PAGE_SIZE,
+            OPT_ORIENTATION,
+            OPT_MARGIN,
+            OPT_FONT_SIZE,
+            onwc_core::OPT_CSV_INPUT_DELIMITER,
+        ];
+        if self.from == Format::Csv {
+            CSV_PDF
+        } else {
+            &PDF_OPTIONS
+        }
     }
     fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, opts: &Options) -> Result<()> {
         let bytes = match self.from {
             Format::Csv | Format::Tsv => {
                 // Se pasa por XLSX en memoria para reutilizar la lectura de celdas.
-                onwc_codecs_office::table_to_xlsx(self.from, input)?
+                sheets::table_to_xlsx_with_options(self.from, input, opts)?
             }
             _ => {
                 let mut v = Vec::new();
@@ -329,6 +340,14 @@ mod tests {
             o.set(k, v);
         }
         o
+    }
+
+    #[test]
+    fn separador_csv_se_aplica_antes_de_maquetar() {
+        let opts = with(&[("csv.input_delimiter", ";")]);
+        let pdf = make(Format::Csv, "a;b;c;d;e;f;g\n1;2;3;4;5;6;7\n", &opts);
+        let (w, h) = media_box(&pdf);
+        assert!(w > h, "siete columnas activan orientación horizontal");
     }
 
     #[test]

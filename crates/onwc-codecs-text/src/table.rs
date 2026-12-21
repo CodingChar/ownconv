@@ -125,15 +125,28 @@ impl Converter for TableToJson {
                 }
             })
             .collect();
-        for (i, h) in header.iter().enumerate() {
-            if header[..i].contains(h) {
+        let mut used = std::collections::HashSet::new();
+        for h in &header {
+            if !used.insert(h.as_str()) {
                 return Err(Error::Invalid(format!("el encabezado «{h}» está repetido")));
             }
         }
         out.write_all(b"[")?;
         let mut first_row = true;
-        for rec in records {
+        let mut checked = header.len();
+        for (row, rec) in records.enumerate() {
             let rec = rec.map_err(csv_err)?;
+            for i in checked..rec.len() {
+                let key = format!("columna{}", i + 1);
+                if used.contains(key.as_str()) {
+                    return Err(Error::Invalid(format!(
+                        "fila {}, columna {}: el encabezado «{key}» está repetido",
+                        row + 2,
+                        i + 1
+                    )));
+                }
+            }
+            checked = checked.max(rec.len());
             out.write_all(if first_row { b"\n  {" } else { b",\n  {" })?;
             first_row = false;
             for i in 0..header.len().max(rec.len()) {
@@ -387,6 +400,19 @@ mod tests {
         assert_eq!(v[1]["nombre"], "Luis");
         assert!(j.find("\"id\"").unwrap() < j.find("\"nombre\"").unwrap());
         assert_eq!(run_str(&TableToJson::new(Format::Csv), ""), "[]\n");
+    }
+
+    #[test]
+    fn encabezado_generado_no_pisa_una_columna_existente() {
+        let mut out = Vec::new();
+        let e = TableToJson::new(Format::Csv)
+            .convert(
+                &mut "columna2\nuno,dos\n".as_bytes(),
+                &mut out,
+                &Options::default(),
+            )
+            .unwrap_err();
+        assert!(e.to_string().contains("fila 2, columna 2"));
     }
 
     #[test]

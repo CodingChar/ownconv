@@ -57,6 +57,15 @@ fn image_format(f: Format) -> Option<ImageFormat> {
     })
 }
 
+/// Reconoce únicamente las firmas que tienen un códec registrado.
+pub fn sniff(header: &[u8]) -> Option<Format> {
+    let found = image::guess_format(header).ok()?;
+    Format::ALL
+        .iter()
+        .copied()
+        .find(|&f| image_format(f) == Some(found))
+}
+
 fn read_all(input: &mut dyn BufRead) -> Result<Vec<u8>> {
     let mut v = Vec::new();
     input.take(MAX_FILE + 1).read_to_end(&mut v)?;

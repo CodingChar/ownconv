@@ -213,3 +213,43 @@ fn salida_json_para_scripts_y_codigos_de_salida() {
         Some(1)
     );
 }
+
+#[test]
+fn opciones_csv_no_alteran_un_formato_intermedio() {
+    let d = tmpdir("csv-interno");
+    fs::write(d.join("a.csv"), "a;b\n1;\"a,b\"\n").unwrap();
+    assert!(onwc()
+        .current_dir(&d)
+        .args([
+            "convert",
+            "a.csv",
+            "--to",
+            "xlsx",
+            "--opt",
+            "csv.input_delimiter=;"
+        ])
+        .status()
+        .unwrap()
+        .success());
+    let out = onwc()
+        .current_dir(&d)
+        .args([
+            "convert",
+            "a.xlsx",
+            "--to",
+            "json",
+            "--opt",
+            "csv.delimiter=;",
+            "--opt",
+            "csv.bom=yes",
+            "-o",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+        serde_json::json!([{"a":"1","b":"a,b"}])
+    );
+}
