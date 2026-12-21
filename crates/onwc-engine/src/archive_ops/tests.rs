@@ -208,7 +208,8 @@ fn no_se_pisa_nada_sin_force_y_con_force_se_fusiona() {
         b"viejo",
         "sin --force no se toca"
     );
-    extract(&reg, &out, Some(&t.p("dest")), true, &st()).unwrap();
+    let o = extract(&reg, &out, Some(&t.p("dest")), true, &st()).unwrap();
+    assert_eq!(o.files, 1, "no incluye los archivos previos del destino");
     assert_eq!(fs::read(t.p("dest/src/a.txt")).unwrap(), b"nuevo");
     assert_eq!(fs::read(t.p("dest/src/otro.txt")).unwrap(), b"se conserva");
     assert!(t.names("dest").iter().all(|n| !n.contains("onwc-")));

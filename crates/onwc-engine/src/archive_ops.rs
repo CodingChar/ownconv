@@ -251,13 +251,12 @@ pub fn extract(
     if let Some(dir) = dest.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(dir)?;
     }
-    or_cancelled(
-        match spec.container {
-            None => extract_single(reg, archive, &spec, &dest, force, st),
-            Some(_) => extract_container(reg, archive, &spec, &dest, force, st),
-        },
-        st,
-    )
+    // La fase de publicación puede tener que comunicar un fallo de reversión,
+    // incluso cuando el motivo inicial de la reversión fue una cancelación.
+    match spec.container {
+        None => extract_single(reg, archive, &spec, &dest, force, st),
+        Some(_) => extract_container(reg, archive, &spec, &dest, force, st),
+    }
 }
 
 fn extract_container(
@@ -274,7 +273,10 @@ fn extract_container(
     let mut policy = Policy::new(st.limits, Platform::current());
     policy.input_size = Some(size);
     let mut sink = DiskSink::new(&tmp);
-    transfer(&mut *reader, &mut sink, &mut policy, &st.progress)?;
+    or_cancelled(
+        transfer(&mut *reader, &mut sink, &mut policy, &st.progress),
+        st,
+    )?;
     let files = count_files(&tmp)?;
     if st.progress.cancelled() {
         return Err(Error::Cancelled);
@@ -378,6 +380,9 @@ fn extract_single(
     let bytes = copy_guarded(&mut r, &mut w, &mut policy, st, &dest.display().to_string())?;
     w.flush()?;
     drop(w);
+    if st.progress.cancelled() {
+        return Err(Error::Cancelled);
+    }
     publish(tmp, dest, force)?;
     Ok(ExtractOutcome {
         dest: dest.to_owned(),
@@ -718,10 +723,7 @@ fn collect(
             collect(&child, format!("{rel}/{name}"), excl, skip, limit, out)?;
         }
     } else if ft.is_file() {
-        if skip
-            .iter()
-            .any(|s| fs::canonicalize(path).ok().as_ref() == Some(s))
-        {
+        if skip.contains(&fs::canonicalize(path)?) {
             return Ok(()); // el propio archivo de salida
         }
         meta.size = md.len();
@@ -778,6 +780,9 @@ pub fn pack(
         pack_inner(reg, inputs, output, (file, &tmp), &spec, excludes, st),
         st,
     )?;
+    if st.progress.cancelled() {
+        return Err(Error::Cancelled);
+    }
     publish(tmp, output, force)?;
     Ok(outcome)
 }
@@ -826,10 +831,10 @@ fn pack_inner(
             warnings: Vec::new(),
         });
     }
-    let skip: Vec<PathBuf> = [output, tmp]
-        .iter()
-        .filter_map(|p| fs::canonicalize(p).ok())
-        .collect();
+    let mut skip = vec![fs::canonicalize(tmp)?];
+    if output.try_exists()? {
+        skip.push(fs::canonicalize(output)?);
+    }
     let mut col = Collected {
         entries: Vec::new(),
         warnings: Vec::new(),
@@ -942,6 +947,9 @@ pub fn repack(
         })
     })();
     let outcome = or_cancelled(run, st)?;
+    if st.progress.cancelled() {
+        return Err(Error::Cancelled);
+    }
     publish(tmp, output, force)?;
     Ok(outcome)
 }
