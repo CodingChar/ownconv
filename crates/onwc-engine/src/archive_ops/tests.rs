@@ -106,7 +106,7 @@ fn same_tree(a: &Path, b: &Path) {
 fn ida_y_vuelta_por_todos_los_formatos() {
     let reg = archive_registry();
     for ext in [
-        "zip", "tar", "tar.gz", "tgz", "tar.bz2", "tar.xz", "tar.zst",
+        "zip", "7z", "tar", "tar.gz", "tgz", "tar.bz2", "tar.xz", "tar.zst",
     ] {
         let t = Tmp::new(ext);
         make_tree(&t.p("proyecto"));
@@ -117,7 +117,7 @@ fn ida_y_vuelta_por_todos_los_formatos() {
         let renamed = t.p("sin-extension.bin");
         fs::copy(&out, &renamed).unwrap();
         let spec = detect_archive(&reg, &renamed).unwrap();
-        let with_layer = ext != "zip" && ext != "tar";
+        let with_layer = !matches!(ext, "zip" | "7z" | "tar");
         assert_eq!(
             (spec.container.is_some(), spec.layer.is_some()),
             (true, with_layer),

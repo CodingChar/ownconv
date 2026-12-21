@@ -302,3 +302,105 @@ fn zip_en_salida_sin_busqueda_da_un_error_claro() {
         .unwrap();
     assert!(e.to_string().contains("archivo de salida"), "{e}");
 }
+
+#[test]
+fn sevenz_nuestro_lo_prueba_y_extrae_7z_y_el_suyo_lo_leemos() {
+    let sz = need!("7z");
+    let reg = registry();
+    let t = Tmp::new("7z");
+    let want = tree();
+    for (name, level, threads) in [("a", None, 1), ("mt", Some(5), 3), ("copia", Some(0), 1)] {
+        let o = ArchiveOptions {
+            level,
+            threads,
+            ..Default::default()
+        };
+        let p = t.join(&format!("{name}.7z"));
+        write_archive(&reg, ArchiveKind::SevenZ, &p, &want, &o);
+        run(Command::new(&sz).arg("t").arg(&p));
+        let x = t.join(&format!("x-{name}"));
+        fs::create_dir_all(&x).unwrap();
+        run(Command::new(&sz)
+            .arg("x")
+            .arg("-y")
+            .arg(format!("-o{}", x.display()))
+            .arg(&p));
+        dirs_equal(&x, &want);
+    }
+    // Con contraseña (y nombres cifrados): 7z la acepta y lee lo mismo.
+    let o = ArchiveOptions {
+        password: Some("p4ss_ñ".into()),
+        ..Default::default()
+    };
+    write_archive(&reg, ArchiveKind::SevenZ, &t.join("c.7z"), &want, &o);
+    run(Command::new(&sz)
+        .arg("t")
+        .arg("-pp4ss_ñ")
+        .arg(t.join("c.7z")));
+    let out = Command::new(&sz)
+        .arg("t")
+        .arg("-pmala")
+        .arg(t.join("c.7z"))
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "7z no debe abrirlo con otra contraseña"
+    );
+
+    // 7z → nosotros, con cada método y sólido o no.
+    let src = t.join("src");
+    fs::create_dir_all(src.join("sub")).unwrap();
+    fs::write(src.join("sub/a.txt"), b"contenido a").unwrap();
+    fs::write(src.join("vacio"), b"").unwrap();
+    fs::write(src.join("b.bin"), sample(300_000, 2)).unwrap();
+    fs::write(src.join("t.txt"), "texto repetido ".repeat(5000)).unwrap();
+    for (i, args) in [
+        vec!["-m0=lzma2", "-ms=on"],
+        vec!["-m0=lzma2", "-ms=off"],
+        vec!["-m0=lzma"],
+        vec!["-m0=ppmd"],
+        vec!["-m0=bzip2"],
+        vec!["-m0=copy"],
+        vec!["-mf=BCJ", "-m1=lzma2"],
+        vec!["-mhe=on", "-pw9", "-m0=lzma2"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let p = t.join(&format!("s{i}.7z"));
+        run(Command::new(&sz)
+            .current_dir(&src)
+            .args(["a", "-y", "-bso0", "-bsp0"])
+            .args(args)
+            .arg(&p)
+            .arg("."));
+        let o = ArchiveOptions {
+            password: args
+                .iter()
+                .any(|a| a.starts_with("-p"))
+                .then(|| "w9".to_string()),
+            ..Default::default()
+        };
+        let o = if o.password.is_some() {
+            ArchiveOptions {
+                password: Some("w9".into()),
+                ..o
+            }
+        } else {
+            o
+        };
+        let got = read_archive(&reg, ArchiveKind::SevenZ, &p, &o)
+            .unwrap_or_else(|e| panic!("{args:?}: {e}"));
+        let find = |n: &str| {
+            got.iter()
+                .find(|(m, _)| m.path.trim_start_matches("./").trim_end_matches('/') == n)
+                .unwrap_or_else(|| panic!("{args:?}: falta {n}"))
+        };
+        assert_eq!(find("sub/a.txt").1, b"contenido a", "{args:?}");
+        assert!(find("b.bin").1 == sample(300_000, 2), "{args:?}");
+        assert_eq!(find("t.txt").1.len(), 75_000, "{args:?}");
+        assert_eq!(find("vacio").0.size, 0);
+        assert_eq!(find("sub").0.kind, onwc_core::archive::EntryKind::Dir);
+    }
+}

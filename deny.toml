@@ -17,6 +17,12 @@ multiple-versions = "warn"
 wildcards = "deny"
 # Los crates internos del espacio de trabajo se enlazan por ruta, sin versión.
 allow-wildcard-paths = true
+# Todo en Rust seguro y sin compilador de C: estos crates son enlaces a bibliotecas nativas.
+deny = [
+  { crate = "zstd-sys" }, { crate = "zstd-safe" }, { crate = "lzma-sys" }, { crate = "xz2" },
+  { crate = "bzip2-sys" }, { crate = "libz-sys" }, { crate = "libz-ng-sys" }, { crate = "unrar" },
+  { crate = "unrar_sys" }, { crate = "libarchive3-sys" }, { crate = "compress-tools" },
+]
 
 [sources]
 unknown-registry = "deny"

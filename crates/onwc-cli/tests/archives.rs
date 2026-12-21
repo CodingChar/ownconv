@@ -39,7 +39,7 @@ fn empaquetar_listar_probar_y_extraer_en_cada_formato() {
     let d = tmpdir("ciclo");
     let p = project(&d);
     for ext in [
-        "zip", "tar", "tar.gz", "tgz", "tar.bz2", "tar.xz", "tar.zst",
+        "zip", "7z", "tar", "tar.gz", "tgz", "tar.bz2", "tar.xz", "tar.zst",
     ] {
         let a = d.join(format!("c.{ext}"));
         let o = onwc()
@@ -158,17 +158,45 @@ fn no_sobrescribe_sin_force_y_los_codigos_de_salida_son_honestos() {
 fn zip_con_contrasena_desde_archivo() {
     let d = tmpdir("clave");
     let p = project(&d);
-    let a = d.join("c.zip");
     fs::write(d.join("clave.txt"), "s3creta\n").unwrap();
-    let o = onwc()
-        .args(["pack", "-q", "--password-file"])
-        .arg(d.join("clave.txt"))
-        .arg("-o")
-        .arg(&a)
-        .arg(&p)
-        .output()
-        .unwrap();
-    assert!(o.status.success(), "{}", err(&o));
+    for ext in ["zip", "7z"] {
+        let a = d.join(format!("c.{ext}"));
+        let o = onwc()
+            .args(["pack", "-q", "--password-file"])
+            .arg(d.join("clave.txt"))
+            .arg("-o")
+            .arg(&a)
+            .arg(&p)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{ext}: {}", err(&o));
+        let o = onwc()
+            .args(["unpack", "-q", "-o"])
+            .arg(d.join(format!("sin-{ext}")))
+            .arg(&a)
+            .output()
+            .unwrap();
+        assert!(
+            !o.status.success() && err(&o).contains("contraseña"),
+            "{ext}: {}",
+            err(&o)
+        );
+        assert!(!d.join(format!("sin-{ext}")).exists());
+        let o = onwc()
+            .args(["unpack", "-q", "--password-file"])
+            .arg(d.join("clave.txt"))
+            .arg("-o")
+            .arg(d.join(format!("con-{ext}")))
+            .arg(&a)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{ext}: {}", err(&o));
+        assert_eq!(
+            fs::read(d.join(format!("con-{ext}/proyecto/a.txt"))).unwrap(),
+            b"hola\n"
+        );
+    }
+    let a = d.join("c.zip");
     // Sin contraseña no extrae nada.
     let o = onwc()
         .args(["unpack", "-q", "-o"])
@@ -201,7 +229,7 @@ fn zip_con_contrasena_desde_archivo() {
         .arg(&p)
         .output()
         .unwrap();
-    assert!(!o.status.success() && err(&o).contains(".zip"));
+    assert!(!o.status.success() && err(&o).contains(".zip") && err(&o).contains(".7z"));
     let o = onwc()
         .args(["pack", "--password", "abc", "-o", "x.zip", "a"])
         .output()

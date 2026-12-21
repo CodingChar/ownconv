@@ -10,6 +10,13 @@ use std::fs;
 use support::*;
 
 fn compare(kind: ArchiveKind, got: &[Entry], want: &[Entry]) {
+    // 7z guarda aparte las entradas sin datos (carpetas, archivos vacíos): el orden no se conserva.
+    let (mut got, mut want) = (got.to_vec(), want.to_vec());
+    if kind == ArchiveKind::SevenZ {
+        got.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+        want.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+    }
+    let (got, want) = (&got[..], &want[..]);
     assert_eq!(got.len(), want.len(), "{kind}: número de entradas");
     for ((gm, gd), (wm, wd)) in got.iter().zip(want) {
         // Los nombres de carpeta pueden llevar o no la barra final.
@@ -35,10 +42,14 @@ fn compare(kind: ArchiveKind, got: &[Entry], want: &[Entry]) {
 }
 
 #[test]
-fn ida_y_vuelta_de_tar_y_zip_con_todo_tipo_de_entradas() {
+fn ida_y_vuelta_de_tar_zip_y_7z_con_todo_tipo_de_entradas() {
     let reg = registry();
     let t = Tmp::new("ida");
-    for (kind, file) in [(ArchiveKind::Tar, "a.tar"), (ArchiveKind::Zip, "a.zip")] {
+    for (kind, file) in [
+        (ArchiveKind::Tar, "a.tar"),
+        (ArchiveKind::Zip, "a.zip"),
+        (ArchiveKind::SevenZ, "a.7z"),
+    ] {
         let want = tree();
         write_archive(&reg, kind, &t.join(file), &want, &ArchiveOptions::default());
         let got = read_archive(&reg, kind, &t.join(file), &ArchiveOptions::default()).unwrap();
@@ -106,6 +117,142 @@ fn zip_cifrado_con_aes() {
     // El contenido no aparece en claro en el archivo.
     let raw = fs::read(&p).unwrap();
     assert!(!raw.windows(10).any(|w| w == b"top secret"));
+}
+
+#[test]
+fn sevenz_niveles_hilos_y_cifrado() {
+    let reg = registry();
+    let t = Tmp::new("7zopts");
+    let want: Vec<Entry> = tree()
+        .into_iter()
+        .filter(|(m, _)| m.kind != EntryKind::Symlink)
+        .collect();
+    let mut sizes = Vec::new();
+    for (name, level, threads) in [("l0", 0, 1), ("l1", 1, 1), ("l9", 9, 1), ("mt", 6, 3)] {
+        let o = ArchiveOptions {
+            level: Some(level),
+            threads,
+            ..Default::default()
+        };
+        let p = t.join(&format!("{name}.7z"));
+        write_archive(&reg, ArchiveKind::SevenZ, &p, &want, &o);
+        let got = read_archive(&reg, ArchiveKind::SevenZ, &p, &ArchiveOptions::default()).unwrap();
+        compare(ArchiveKind::SevenZ, &got, &want);
+        sizes.push((name, fs::metadata(&p).unwrap().len()));
+    }
+    assert!(
+        sizes[0].1 > sizes[2].1,
+        "el nivel 0 guarda sin comprimir: {sizes:?}"
+    );
+    // Nivel fuera de rango.
+    let c = reg.container(ArchiveKind::SevenZ).unwrap();
+    let bad = ArchiveOptions {
+        level: Some(10),
+        ..Default::default()
+    };
+    assert!(c
+        .create(
+            onwc_core::archive::Output::Seekable(Box::new(std::io::Cursor::new(Vec::new()))),
+            &bad
+        )
+        .is_err());
+
+    // Cifrado (también de los nombres): sin contraseña o con otra, error y nunca datos.
+    let secret = vec![(
+        EntryMeta::file("secreto.txt", 11),
+        b"top secret
+"
+        .to_vec(),
+    )];
+    let p = t.join("c.7z");
+    let o = ArchiveOptions {
+        password: Some("clave-ñ".into()),
+        ..Default::default()
+    };
+    write_archive(&reg, ArchiveKind::SevenZ, &p, &secret, &o);
+    let e = read_archive(&reg, ArchiveKind::SevenZ, &p, &ArchiveOptions::default()).unwrap_err();
+    assert!(matches!(e, Error::Password(_)), "{e}");
+    let bad = ArchiveOptions {
+        password: Some("otra".into()),
+        ..Default::default()
+    };
+    let e = read_archive(&reg, ArchiveKind::SevenZ, &p, &bad).unwrap_err();
+    assert!(matches!(e, Error::Password(_)), "{e}");
+    assert_eq!(
+        read_archive(&reg, ArchiveKind::SevenZ, &p, &o).unwrap()[0].1,
+        b"top secret\n"
+    );
+    let raw = fs::read(&p).unwrap();
+    assert!(
+        !raw.windows(10).any(|w| w == b"top secret")
+            && !raw.windows(11).any(|w| w == b"secreto.txt")
+    );
+}
+
+#[test]
+fn sevenz_hostil_no_escribe_fuera_del_destino() {
+    let reg = registry();
+    let t = Tmp::new("7zhostil");
+    let evil = vec![(EntryMeta::file("../fuera.txt", 3), b"mal".to_vec())];
+    let p = t.join("mal.7z");
+    write_archive(
+        &reg,
+        ArchiveKind::SevenZ,
+        &p,
+        &evil,
+        &ArchiveOptions::default(),
+    );
+    let dest = t.join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    let r = extract_to_disk(&reg, ArchiveKind::SevenZ, &p, &dest, Platform::Unix);
+    assert!(matches!(r, Err(Error::Unsafe { .. })), "{r:?}");
+    assert!(!t.join("fuera.txt").exists());
+    // Un enlace simbólico que sale del destino, y luego un archivo a través de él.
+    let evil = vec![
+        (EntryMeta::symlink("e", "../.."), vec![]),
+        (EntryMeta::file("e/pwned.txt", 3), b"mal".to_vec()),
+    ];
+    write_archive(
+        &reg,
+        ArchiveKind::SevenZ,
+        &p,
+        &evil,
+        &ArchiveOptions::default(),
+    );
+    let dest2 = t.join("dest2");
+    fs::create_dir_all(&dest2).unwrap();
+    assert!(extract_to_disk(&reg, ArchiveKind::SevenZ, &p, &dest2, Platform::Unix).is_err());
+    assert!(!t.join("pwned.txt").exists());
+    // Un 7z con una bomba de ceros se corta por el límite de tamaño.
+    let bomb = vec![(
+        EntryMeta::file("ceros.bin", 40_000_000),
+        vec![0u8; 40_000_000],
+    )];
+    write_archive(
+        &reg,
+        ArchiveKind::SevenZ,
+        &p,
+        &bomb,
+        &ArchiveOptions::default(),
+    );
+    let c = reg.container(ArchiveKind::SevenZ).unwrap();
+    let mut rd = c
+        .open(
+            onwc_core::archive::Input::Seekable(Box::new(fs::File::open(&p).unwrap())),
+            &ArchiveOptions::default(),
+        )
+        .unwrap();
+    let lim = Limits {
+        max_total_bytes: 1 << 20,
+        ..Limits::default()
+    };
+    let r = transfer(
+        &mut *rd,
+        &mut NullSink::default(),
+        &mut Policy::new(lim, Platform::Unix),
+        &Progress::default(),
+    );
+    assert!(r.is_err(), "debe rechazar por tamaño");
 }
 
 /// Construye un TAR con un nombre arbitrario (la biblioteca se niega a escribir «..»).
@@ -324,7 +471,11 @@ fn zip_con_nombre_cp437_sin_marca_utf8() {
 fn archivos_truncados_o_basura_dan_error_sin_panico() {
     let reg = registry();
     let t = Tmp::new("trunc");
-    for (kind, file) in [(ArchiveKind::Tar, "a.tar"), (ArchiveKind::Zip, "a.zip")] {
+    for (kind, file) in [
+        (ArchiveKind::Tar, "a.tar"),
+        (ArchiveKind::Zip, "a.zip"),
+        (ArchiveKind::SevenZ, "a.7z"),
+    ] {
         let p = t.join(file);
         write_archive(&reg, kind, &p, &tree(), &ArchiveOptions::default());
         let whole = fs::read(&p).unwrap();
@@ -359,7 +510,11 @@ fn mutaciones_al_azar_nunca_provocan_panico() {
         seed ^= seed << 5;
         seed
     };
-    for (kind, file) in [(ArchiveKind::Tar, "a.tar"), (ArchiveKind::Zip, "a.zip")] {
+    for (kind, file) in [
+        (ArchiveKind::Tar, "a.tar"),
+        (ArchiveKind::Zip, "a.zip"),
+        (ArchiveKind::SevenZ, "a.7z"),
+    ] {
         let p = t.join(file);
         let small: Vec<Entry> = tree().into_iter().filter(|(m, _)| m.size < 1000).collect();
         write_archive(&reg, kind, &p, &small, &ArchiveOptions::default());

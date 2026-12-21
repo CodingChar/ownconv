@@ -1,7 +1,7 @@
 //! `onwc`: interfaz de consola de OwnConv.
 use clap::{Parser, Subcommand, ValueEnum};
 use onwc_core::{
-    archive::{ArchiveOptions, ArchiveSpec, Compression, Limits},
+    archive::{ArchiveKind, ArchiveOptions, ArchiveSpec, Compression, Limits},
     text::LineEnding,
     Error, Format, Options, Registry,
 };
@@ -27,7 +27,7 @@ struct PackArgs {
     inputs: Vec<PathBuf>,
     #[arg(short, long)]
     output: PathBuf,
-    /// Nivel de compresión (el rango depende del formato; zip y gz: 0 a 9, xz: 0 a 9, zstd: solo 1).
+    /// Nivel de compresión (el rango depende del formato; zip y gz: 0 a 9, xz: 0 a 9, zstd: solo 1; 7z: 0 a 9).
     #[arg(short, long)]
     level: Option<u32>,
     /// Hilos para comprimir (solo xz los aprovecha; por defecto, núcleos − 1, entre 1 y 4).
@@ -161,11 +161,13 @@ fn run_pack(a: PackArgs) -> Result<bool, Error> {
     let reg = ops::archive_registry();
     let wants_password = pass.password || pass.password_file.is_some();
     if wants_password
-        && ArchiveSpec::from_path(&output).and_then(|(s, _)| s.container)
-            != Some(onwc_core::archive::ArchiveKind::Zip)
+        && !matches!(
+            ArchiveSpec::from_path(&output).and_then(|(s, _)| s.container),
+            Some(ArchiveKind::Zip | ArchiveKind::SevenZ)
+        )
     {
         return Err(Error::Invalid(
-            "las contraseñas solo se admiten al crear archivos .zip".into(),
+            "las contraseñas solo se admiten al crear archivos .zip o .7z".into(),
         ));
     }
     let st = ops::ArchiveSettings {
@@ -389,9 +391,9 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Crea un archivo comprimido; el formato sale de la extensión de -o (.zip, .tar.gz, .tar.xz, .gz…).
+    /// Crea un archivo comprimido; el formato sale de la extensión de -o (.zip, .7z, .tar.gz, .tar.xz, .gz…).
     Pack(PackArgs),
-    /// Extrae archivos comprimidos (zip, tar, tar.gz, gz…) a una carpeta junto a cada uno.
+    /// Extrae archivos comprimidos (zip, 7z, tar, tar.gz, gz…) a una carpeta junto a cada uno.
     Unpack {
         #[arg(required = true)]
         archives: Vec<PathBuf>,

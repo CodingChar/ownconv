@@ -164,7 +164,7 @@ macro_rules! need {
         match $crate::support::tool($name) {
             Some(p) => p,
             None => {
-                if std::env::var_os("ONWC_REQUIRE_TOOLS").is_some() {
+                if std::env::var_os("ONWC_REQUIRE_TOOLS").is_some_and(|v| !v.is_empty()) {
                     panic!(
                         "falta el programa «{}» y ONWC_REQUIRE_TOOLS está activo",
                         $name
