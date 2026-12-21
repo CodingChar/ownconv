@@ -110,7 +110,12 @@ fn tar_nuestro_lo_extrae_gnu_tar_y_el_suyo_lo_leemos() {
     for (m, d) in &want {
         let p = t.join("x").join(m.path.trim_end_matches('/'));
         match m.kind {
-            EntryKind::File => assert!(fs::read(&p).unwrap() == *d, "{}", m.path),
+            EntryKind::File => {
+                let got = fs::read(&p).unwrap_or_else(|e| {
+                    panic!("{} ({} caracteres): {e}", p.display(), p.as_os_str().len())
+                });
+                assert!(got == *d, "{}", m.path)
+            }
             EntryKind::Dir => assert!(p.is_dir(), "{}", m.path),
             EntryKind::Symlink => {
                 assert_eq!(
