@@ -64,6 +64,8 @@ CSV→TSV de 79 MB en 0,3 s con 7 MB. Leer XLSX grande sí carga la hoja en memo
 
     onwc convert datos.csv --to json            # crea datos.json junto al original
     onwc convert *.csv --to tsv -o salida/ -j 2 # lote hacia una carpeta
+    onwc convert datos.csv --to pdf --opt 'csv.input_delimiter=;'
+    onwc convert libro.xlsx --to csv --opt 'csv.delimiter=;' --opt csv.bom=yes
     onwc convert informe.docx --to pdf
     onwc convert libro.xlsx --to csv --all-sheets -o hojas/
     onwc convert viejo.txt --to txt --from-encoding windows-1252 --eol lf -o nuevo.txt
@@ -73,6 +75,23 @@ CSV→TSV de 79 MB en 0,3 s con 7 MB. Leer XLSX grande sí carga la hoja en memo
     onwc shell install                          # «Extraer con OwnConv…» en el menú contextual
     onwc shell uninstall
     onwc-gui archivo.docx                       # interfaz gráfica, con archivos precargados
+
+### Salidas de documentos y tablas
+
+Si convierte un texto a su propio formato sin indicar una salida, se añade `-convertido` al nombre.
+Por ejemplo, `onwc convert notas.txt --to txt --eol lf` escribe `notas-convertido.txt`.
+La CLI y la interfaz gráfica detectan los destinos duplicados de un lote incluso con reemplazo activado.
+Cada archivo se publica por separado. Si falla un archivo del lote, las conversiones ya terminadas se conservan.
+
+`--all-sheets` abre el libro una vez y escribe un CSV o TSV por hoja. Si indica `-o`, debe ser una
+carpeta. La opción es incompatible con `-o -` y con `--sheet`.
+Los separadores CSV de entrada y salida solo afectan a los extremos de la conversión. Un CSV intermedio
+usa siempre comas y UTF-8 sin BOM. Si una fila más ancha necesita un nombre de columna que ya existe,
+la conversión a JSON se detiene e indica la fila y la columna.
+Consulte `onwc options` para ver las opciones de CSV, PDF e imágenes.
+
+Los resultados intermedios de las rutas encadenadas y de la recodificación se guardan en un temporal
+cuando superan 8 MiB por búfer. Algunos códecs aún cargan un documento, libro o imagen en memoria.
 
 ### Archivos comprimidos
 
@@ -97,8 +116,18 @@ rechazar el archivo entero (error, sin extraer nada); se quitan setuid/setgid; h
 razón de compresión (10 000×, pasado 1 GiB) que se pueden bajar con `--max-size`, `--max-files` y
 `--max-ratio`; un tamaño declarado que no coincide con los datos reales se trata como corrupción. En Windows
 se renombran los nombres reservados (`CON`, `NUL`, `COM1`…), los caracteres prohibidos y los nombres que solo
-se distinguen por mayúsculas. La extracción va a una carpeta temporal y se renombra al terminar: si falla o se
-cancela no queda nada a medias. La contraseña nunca se acepta como argumento (quedaría en el historial).
+se distinguen por mayúsculas. La contraseña nunca se acepta como argumento (quedaría en el historial).
+
+La extracción se prepara en una carpeta temporal. Cuando el destino es nuevo, se publica con un único
+cambio de nombre. Al fusionar con `--force`, se comprueban los conflictos primero y se conservan copias
+de los archivos reemplazados para revertir los cambios si falla un movimiento o se cancela la operación.
+Si el sistema impide también la reversión, se conserva el respaldo y se informa de su ubicación.
+La fusión no es atómica ante un corte de energía o un cierre abrupto del proceso.
+
+Al probar, extraer o convertir un TAR comprimido se valida el final de la capa de compresión.
+Tras el bloque de fin del TAR se admiten hasta 16 MiB de relleno de ceros. Los TAR concatenados
+con contenido después del bloque final se rechazan. `pack` rechaza una salida que coincida con
+una entrada explícita, incluso con `--force`.
 
 El formato de origen se detecta por el contenido (firmas y estructura interna) y, si no se reconoce, por la extensión:
 un `.doc` que en realidad es DOCX se convierte bien. `--json` imprime un objeto por archivo para scripts.
@@ -153,7 +182,6 @@ generación de texto; no se ha podido ejecutar en una máquina Windows.
 
 `scripts/package.sh` genera `dist/onwc-<versión>-linux-<arquitectura>.tar.gz` con `onwc`, `onwc-gui`,
 una entrada de escritorio y `install.sh` / `uninstall.sh` (instalan en `~/.local`, sin administrador).
-Binarios de release medidos: `onwc` ≈ 7 MB, `onwc-gui` ≈ 12 MB.
 
 ## Instalación en Windows
 
@@ -170,7 +198,17 @@ ni el registro se han podido ejecutar en Windows durante el desarrollo (solo se 
 - `onwc-engine`: registro completo, conversión de archivos (escritura atómica) e integración con el shell.
 - `onwc-cli`: el binario `onwc`. `onwc-gui`: interfaz clásica (egui) con la lógica separada y probada.
 
-`scripts/interop.sh` valida los resultados con LibreOffice y poppler cuando están instalados.
+## Verificación
+
+    cargo fmt --all -- --check
+    cargo clippy --locked --workspace --all-targets -- -D warnings
+    cargo test --locked --workspace
+    cargo build --locked -p onwc-cli
+    ./scripts/interop.sh
+
+En Linux, la CI instala las herramientas de referencia para archivos comprimidos y ejecuta
+`scripts/interop.sh` con LibreOffice, Poppler y FFmpeg. El flujo de publicación exige que pase
+la CI del mismo commit, incluidas las pruebas de Windows y la comprobación de dependencias.
 
 ## Seguridad
 
