@@ -2405,6 +2405,7 @@ dependencies = [
  "onwc-codecs-text",
  "onwc-core",
  "tar",
+ "tempfile",
 ]
 
 [[package]]

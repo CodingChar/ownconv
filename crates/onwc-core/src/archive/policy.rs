@@ -268,7 +268,7 @@ impl Read for Guarded<'_, '_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.progress.cancelled() {
             self.violation = Some(Error::Cancelled);
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelado"));
+            return Err(io::Error::other("cancelado"));
         }
         let n = self.inner.read(buf)?;
         if n == 0 && !buf.is_empty() {

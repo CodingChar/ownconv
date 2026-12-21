@@ -1,5 +1,6 @@
 //! Operaciones sobre archivos comprimidos: extraer, listar, probar, crear y convertir entre
 //! contenedores. Comparten la tubería `lector → política → destino` de `onwc_core::archive`.
+use crate::atomic::{different, parent, publish, stage};
 use onwc_core::{
     archive::{
         sanitize, symlink_stays_inside, transfer, windows_safe, ArchiveKind, ArchiveOptions,
@@ -15,7 +16,6 @@ use std::{
     io::{self, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::atomic::{AtomicUsize, Ordering},
     time::UNIX_EPOCH,
 };
 
@@ -48,20 +48,6 @@ pub struct ArchiveSettings {
     pub opts: ArchiveOptions,
     pub limits: Limits,
     pub progress: Progress,
-}
-
-static COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-/// Nombre de un temporal junto a `dest`, único en el proceso.
-fn temp_beside(dest: &Path, what: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    dest.with_file_name(format!(
-        ".{}.onwc-{what}-{}-{n}",
-        dest.file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("salida"),
-        std::process::id()
-    ))
 }
 
 fn unsupported(kind: ArchiveKind) -> Error {
@@ -205,6 +191,7 @@ pub fn extract(
     let dest = dest
         .map(Path::to_path_buf)
         .unwrap_or_else(|| default_extract_dest(archive));
+    different(archive, &dest)?;
     if fs::symlink_metadata(&dest).is_ok() && !force {
         return Err(Error::Exists(dest));
     }
@@ -229,8 +216,8 @@ fn extract_container(
     st: &ArchiveSettings,
 ) -> Result<ExtractOutcome> {
     let (mut reader, size) = open_reader(reg, archive, spec, &st.opts)?;
-    let tmp = temp_beside(dest, "extract");
-    fs::create_dir(&tmp)?;
+    let staging = tempfile::tempdir_in(parent(dest))?;
+    let tmp = staging.path().to_owned();
     let mut policy = Policy::new(st.limits, Platform::current());
     policy.input_size = Some(size);
     let mut sink = DiskSink::new(&tmp);
@@ -333,38 +320,18 @@ fn extract_single(
     let (mut r, size) = layer_reader(reg, archive, spec)?;
     let mut policy = Policy::new(st.limits, Platform::current());
     policy.input_size = Some(size);
-    let tmp = temp_beside(dest, "tmp");
-    let res = (|| -> Result<u64> {
-        let mut w = BufWriter::with_capacity(64 * 1024, File::create(&tmp)?);
-        let n = copy_guarded(&mut r, &mut w, &mut policy, st, &dest.display().to_string())?;
-        w.flush()?;
-        if fs::symlink_metadata(dest).is_ok() && !force {
-            return Err(Error::Exists(dest.to_path_buf()));
-        }
-        if fs::symlink_metadata(dest)
-            .map(|m| m.is_dir())
-            .unwrap_or(false)
-        {
-            return Err(Error::Invalid(format!(
-                "{}: es una carpeta",
-                dest.display()
-            )));
-        }
-        fs::rename(&tmp, dest)?;
-        Ok(n)
-    })();
-    match res {
-        Ok(bytes) => Ok(ExtractOutcome {
-            dest: dest.to_path_buf(),
-            files: 1,
-            bytes,
-            warnings: policy.warnings,
-        }),
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
+    let (file, tmp) = stage(dest, force)?;
+    let mut w = BufWriter::with_capacity(64 * 1024, file);
+    let bytes = copy_guarded(&mut r, &mut w, &mut policy, st, &dest.display().to_string())?;
+    w.flush()?;
+    drop(w);
+    publish(tmp, dest, force)?;
+    Ok(ExtractOutcome {
+        dest: dest.to_owned(),
+        files: 1,
+        bytes,
+        warnings: policy.warnings,
+    })
 }
 
 // ------------------------------------------------------------------ listar y probar
@@ -569,24 +536,6 @@ fn open_writer(
     Ok((c.create(output, &container_opts)?, slot))
 }
 
-/// Renombra el temporal al destino final, respetando `force`.
-fn commit(tmp: &Path, dest: &Path, force: bool) -> Result<()> {
-    if fs::symlink_metadata(dest).is_ok() && !force {
-        return Err(Error::Exists(dest.to_path_buf()));
-    }
-    if fs::symlink_metadata(dest)
-        .map(|m| m.is_dir())
-        .unwrap_or(false)
-    {
-        return Err(Error::Invalid(format!(
-            "{}: es una carpeta",
-            dest.display()
-        )));
-    }
-    fs::rename(tmp, dest)?;
-    Ok(())
-}
-
 /// Cierra el escritor del contenedor y, después, su capa.
 fn close(w: Box<dyn ArchiveWriter>, slot: Option<Slot>) -> Result<()> {
     w.finish()?;
@@ -613,7 +562,7 @@ struct Watched<'a> {
 impl Read for Watched<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.progress.cancelled() {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelado"));
+            return Err(io::Error::other("cancelado"));
         }
         let n = self.inner.read(buf)?;
         self.progress
@@ -707,8 +656,8 @@ fn collect(
         meta.path = format!("{rel}/");
         out.entries.push((path.to_path_buf(), meta));
         let mut names: Vec<_> = fs::read_dir(path)?
-            .filter_map(|e| e.ok().map(|e| e.file_name()))
-            .collect();
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<io::Result<_>>()?;
         names.sort();
         for n in names {
             let child = path.join(&n);
@@ -768,37 +717,23 @@ pub fn pack(
     if inputs.is_empty() {
         return Err(Error::Invalid("indique qué archivos comprimir".into()));
     }
-    if fs::symlink_metadata(output).is_ok() && !force {
-        return Err(Error::Exists(output.to_path_buf()));
+    for input in inputs {
+        different(input, output)?;
     }
-    if let Some(dir) = output.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fs::create_dir_all(dir)?;
-    }
-    let tmp = temp_beside(output, "tmp");
-    let res = or_cancelled(
-        pack_inner(reg, inputs, output, &tmp, &spec, excludes, st),
+    let (file, tmp) = stage(output, force)?;
+    let outcome = or_cancelled(
+        pack_inner(reg, inputs, output, (file, &tmp), &spec, excludes, st),
         st,
-    );
-    match res {
-        Ok(o) => match commit(&tmp, output, force) {
-            Ok(()) => Ok(o),
-            Err(e) => {
-                let _ = fs::remove_file(&tmp);
-                Err(e)
-            }
-        },
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
+    )?;
+    publish(tmp, output, force)?;
+    Ok(outcome)
 }
 
 fn pack_inner(
     reg: &ArchiveRegistry,
     inputs: &[PathBuf],
     output: &Path,
-    tmp: &Path,
+    (file, tmp): (File, &Path),
     spec: &ArchiveSpec,
     excludes: &[String],
     st: &ArchiveSettings,
@@ -821,7 +756,7 @@ fn pack_inner(
             .and_then(|l| reg.layer(l))
             .ok_or_else(|| Error::Invalid("capa de compresión no disponible".into()))?;
         let mut w = layer.writer(
-            Box::new(BufWriter::with_capacity(64 * 1024, File::create(tmp)?)),
+            Box::new(BufWriter::with_capacity(64 * 1024, file)),
             st.opts.level,
             st.opts.threads,
         )?;
@@ -884,7 +819,7 @@ fn pack_inner(
             bad.len() - 5
         ));
     }
-    let (mut writer, slot) = open_writer(reg, spec, File::create(tmp)?, &st.opts)?;
+    let (mut writer, slot) = open_writer(reg, spec, file, &st.opts)?;
     let (mut files, mut bytes) = (0u64, 0u64);
     for (path, meta) in &col.entries {
         if st.progress.cancelled() {
@@ -933,22 +868,11 @@ pub fn repack(
                 .into(),
         ));
     }
-    if fs::symlink_metadata(output).is_ok() && !force {
-        return Err(Error::Exists(output.to_path_buf()));
-    }
-    if fs::canonicalize(output)
-        .ok()
-        .is_some_and(|o| fs::canonicalize(input).ok() == Some(o))
-    {
-        return Err(Error::Invalid("la salida coincide con la entrada".into()));
-    }
-    if let Some(dir) = output.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fs::create_dir_all(dir)?;
-    }
-    let tmp = temp_beside(output, "tmp");
+    different(input, output)?;
+    let (file, tmp) = stage(output, force)?;
     let run = (|| -> Result<PackOutcome> {
         let (mut reader, size) = open_reader(reg, input, &in_spec, &st.opts)?;
-        let (writer, slot) = open_writer(reg, &out_spec, File::create(&tmp)?, &st.opts)?;
+        let (writer, slot) = open_writer(reg, &out_spec, file, &st.opts)?;
         let mut policy = Policy::new(st.limits, Platform::Unix);
         policy.input_size = Some(size);
         let mut sink = WriterSink::new(writer);
@@ -964,13 +888,9 @@ pub fn repack(
             warnings: policy.warnings,
         })
     })();
-    match or_cancelled(run, st).and_then(|o| commit(&tmp, output, force).map(|()| o)) {
-        Ok(o) => Ok(o),
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
+    let outcome = or_cancelled(run, st)?;
+    publish(tmp, output, force)?;
+    Ok(outcome)
 }
 
 /// Capas disponibles para escribir, con su rango de niveles (para la CLI y la interfaz).

@@ -1,5 +1,7 @@
 use super::*;
 use std::fs;
+use std::sync::atomic::{AtomicUsize, Ordering};
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 struct Tmp(PathBuf);
 impl Tmp {
@@ -404,4 +406,23 @@ fn rar_da_un_mensaje_claro_y_lo_desconocido_tambien() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("RAR"), "{e}");
+}
+
+#[test]
+fn pack_nunca_reemplaza_una_entrada_explicita() {
+    let t = Tmp::new("entrada");
+    for name in ["a.zip", "a.gz"] {
+        let input = t.p(name);
+        fs::write(&input, b"original").unwrap();
+        assert!(pack(
+            &archive_registry(),
+            std::slice::from_ref(&input),
+            &t.p(&format!("./{name}")),
+            &[],
+            true,
+            &st()
+        )
+        .is_err());
+        assert_eq!(fs::read(input).unwrap(), b"original");
+    }
 }

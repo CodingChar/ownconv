@@ -1,5 +1,6 @@
 //! Motor compartido por la consola, la interfaz gráfica y el menú contextual.
 pub mod archive_ops;
+mod atomic;
 pub mod shell;
 
 use onwc_core::{
@@ -7,7 +8,7 @@ use onwc_core::{
     pipeline, Error, Format, Options, Registry, Result, Route,
 };
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{BufRead, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
 };
@@ -160,59 +161,30 @@ pub fn write_atomic_compressed(
     compress: Option<Compress>,
 ) -> Result<()> {
     if let Some(src) = same_as {
-        if dest.exists() && fs::canonicalize(dest).ok() == fs::canonicalize(src).ok() {
-            return Err(Error::Invalid(format!(
-                "{}: la salida coincide con la entrada",
-                dest.display()
-            )));
+        atomic::different(src, dest)?;
+    }
+    let (file, tmp) = atomic::stage(dest, overwrite)?;
+    match compress {
+        None => {
+            let mut out = BufWriter::with_capacity(64 * 1024, file);
+            pipeline::run(route, reader, &mut out, opts)?;
+            out.flush()?;
+        }
+        Some(c) => {
+            let areg = archive_ops::archive_registry();
+            let layer = areg
+                .layer(c.layer)
+                .ok_or_else(|| Error::Invalid(format!("{} no está disponible", c.layer)))?;
+            let mut w = layer.writer(
+                Box::new(BufWriter::with_capacity(64 * 1024, file)),
+                c.level,
+                c.threads,
+            )?;
+            pipeline::run(route, reader, &mut w, opts)?;
+            w.finish()?;
         }
     }
-    if dest.exists() && !overwrite {
-        return Err(Error::Exists(dest.to_path_buf()));
-    }
-    if let Some(dir) = dest.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fs::create_dir_all(dir)?;
-    }
-    let tmp = dest.with_file_name(format!(
-        ".{}.onwc-tmp",
-        dest.file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("salida")
-    ));
-    let result = (|| -> Result<()> {
-        let file = File::create(&tmp)?;
-        match compress {
-            None => {
-                let mut out = BufWriter::with_capacity(64 * 1024, file);
-                pipeline::run(route, reader, &mut out, opts)?;
-                out.flush()?;
-            }
-            Some(c) => {
-                let areg = archive_ops::archive_registry();
-                let layer = areg
-                    .layer(c.layer)
-                    .ok_or_else(|| Error::Invalid(format!("{} no está disponible", c.layer)))?;
-                let mut w = layer.writer(
-                    Box::new(BufWriter::with_capacity(64 * 1024, file)),
-                    c.level,
-                    c.threads,
-                )?;
-                pipeline::run(route, reader, &mut w, opts)?;
-                w.finish()?;
-            }
-        }
-        Ok(())
-    })();
-    match result {
-        Ok(()) => {
-            fs::rename(&tmp, dest)?;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
+    atomic::publish(tmp, dest, overwrite)
 }
 
 pub struct Request {
@@ -292,6 +264,7 @@ pub fn convert_file(reg: &Registry, req: &Request) -> Result<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn objetivos_y_salida_por_defecto() {
