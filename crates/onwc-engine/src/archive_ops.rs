@@ -152,6 +152,20 @@ pub fn default_extract_dest(archive: &Path) -> PathBuf {
     archive.with_file_name(stem_of(archive))
 }
 
+/// Salida por defecto al comprimir o convertir `input` a un contenedor con la extensión `ext`
+/// (`zip`, `tar.gz`…): junto al original, con su nombre sin las extensiones de compresión.
+pub fn default_pack_output(input: &Path, ext: &str) -> PathBuf {
+    // Una carpeta conserva su nombre entero (`datos.v2` → `datos.v2.zip`).
+    let stem = if input.is_dir() {
+        input
+            .file_name()
+            .map_or_else(|| "carpeta".into(), |n| n.to_string_lossy().into_owned())
+    } else {
+        stem_of(input)
+    };
+    input.with_file_name(format!("{stem}.{ext}"))
+}
+
 /// Mueve el contenido de `src` a `dest`, fusionando carpetas y sustituyendo archivos.
 fn merge_move(src: &Path, dest: &Path) -> Result<()> {
     for entry in fs::read_dir(src)? {

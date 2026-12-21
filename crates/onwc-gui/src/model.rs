@@ -1,7 +1,14 @@
 //! Lógica de la interfaz sin dependencias gráficas: lista de archivos, formato de destino
 //! común, y ejecución en un hilo con avance por canal. Así se puede probar sin pantalla.
-use onwc_core::{text::LineEnding, Error, Format, Options, Registry};
-use onwc_engine::{convert_file, targets, Request};
+use onwc_core::{
+    archive::{ArchiveKind, ArchiveOptions, ArchiveSpec},
+    text::LineEnding,
+    Error, Format, Options, Registry,
+};
+use onwc_engine::{
+    archive_ops::{self, ArchiveSettings},
+    convert_file, targets, Request,
+};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -27,6 +34,47 @@ pub enum Status {
     Cancelled,
 }
 
+/// Qué se hace con un elemento de la lista.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// Convertir un documento a ese formato.
+    Doc(Format),
+    /// Extraer un archivo comprimido (a una carpeta, o descomprimir una capa suelta).
+    Extract,
+    /// Comprimir una carpeta, o convertir un archivo comprimido, a un contenedor con esta extensión.
+    Archive(&'static str),
+}
+
+/// Contenedores que se pueden crear: extensión y nombre que se muestra.
+pub const ARCHIVE_TARGETS: &[(&str, &str)] = &[
+    ("zip", "ZIP"),
+    ("7z", "7z"),
+    ("tar.gz", "TAR.GZ"),
+    ("tar.xz", "TAR.XZ"),
+    ("tar.zst", "TAR.ZST"),
+    ("tar.bz2", "TAR.BZ2"),
+    ("tar", "TAR"),
+];
+
+impl Target {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Doc(f) => f.name(),
+            Self::Extract => "Extraer",
+            Self::Archive(ext) => ARCHIVE_TARGETS
+                .iter()
+                .find(|(e, _)| *e == ext)
+                .map_or("?", |(_, n)| n),
+        }
+    }
+}
+
+impl From<Format> for Target {
+    fn from(f: Format) -> Self {
+        Self::Doc(f)
+    }
+}
+
 /// Por qué falló una conversión y, cuando se sabe, qué puede hacer el usuario.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Failure {
@@ -44,6 +92,20 @@ impl Failure {
                         .into(),
                 ),
             },
+            Error::Password(m) => Self {
+                message: m.clone(),
+                hint: Some(
+                    "Escriba la contraseña en Opciones («Contraseña de archivos») y vuelva a intentarlo."
+                        .into(),
+                ),
+            },
+            Error::Unsafe { .. } => Self {
+                message: e.to_string(),
+                hint: Some(
+                    "El archivo trae rutas o enlaces peligrosos: no se extrajo nada y no se escribió fuera de la carpeta de destino."
+                        .into(),
+                ),
+            },
             Error::Exists(p) => Self {
                 message: format!("{} ya existe", file_name(p)),
                 hint: Some(
@@ -55,6 +117,91 @@ impl Failure {
                 message: e.to_string(),
                 hint: None,
             },
+        }
+    }
+}
+
+/// Ejecuta una tarea de la lista y devuelve la ruta del resultado y los avisos.
+#[allow(clippy::too_many_arguments)]
+fn run_job(
+    reg: &Registry,
+    areg: &onwc_core::archive::ArchiveRegistry,
+    input: &Path,
+    from: Option<Format>,
+    to: Target,
+    opts: &Options,
+    overwrite: bool,
+    out_dir: Option<&Path>,
+    cancel: &Arc<AtomicBool>,
+    password: Option<&str>,
+) -> Result<(PathBuf, Vec<String>), Error> {
+    let in_dir = |p: PathBuf| match out_dir {
+        Some(d) => d.join(p.file_name().unwrap_or_default()),
+        None => p,
+    };
+    // La cancelación del lote también detiene a mitad un archivo comprimido grande.
+    let progress = onwc_core::archive::Progress {
+        cancel: Arc::clone(cancel),
+        ..Default::default()
+    };
+    let settings = |encrypt: bool| ArchiveSettings {
+        opts: ArchiveOptions {
+            password: password.map(String::from).filter(|_| encrypt),
+            threads: std::thread::available_parallelism()
+                .map_or(1, |n| n.get().saturating_sub(1))
+                .clamp(1, 4),
+            ..Default::default()
+        },
+        progress,
+        ..Default::default()
+    };
+    match to {
+        Target::Doc(to) => {
+            let output = out_dir.map(|d| {
+                d.join(
+                    onwc_engine::default_output(input, to)
+                        .file_name()
+                        .unwrap_or_default(),
+                )
+            });
+            let req = Request {
+                input: input.to_path_buf(),
+                from,
+                to,
+                output,
+                opts: opts.clone(),
+                overwrite,
+            };
+            convert_file(reg, &req).map(|o| (o.output, o.warnings))
+        }
+        Target::Extract => {
+            // Para abrir un archivo protegido la contraseña hace falta; si no lo está, se ignora.
+            let dest = in_dir(archive_ops::default_extract_dest(input));
+            let o = archive_ops::extract(areg, input, Some(&dest), overwrite, &settings(true))?;
+            Ok((o.dest, o.warnings))
+        }
+        Target::Archive(ext) => {
+            let out = in_dir(archive_ops::default_pack_output(input, ext));
+            let encrypt = matches!(ext, "zip" | "7z");
+            if password.is_some() && !encrypt && input.is_dir() {
+                return Err(Error::Invalid(
+                    "las contraseñas solo se admiten en ZIP y 7z: quite la contraseña en Opciones o elija uno de esos formatos".into(),
+                ));
+            }
+            let o = if input.is_dir() {
+                archive_ops::pack(
+                    areg,
+                    &[input.to_path_buf()],
+                    &out,
+                    &[],
+                    overwrite,
+                    &settings(encrypt),
+                )?
+            } else {
+                // Convertir entre contenedores no cifra: la contraseña es solo para abrir.
+                archive_ops::repack(areg, input, &out, overwrite, &settings(false))?
+            };
+            Ok((o.output, o.warnings))
         }
     }
 }
@@ -74,21 +221,38 @@ pub struct Progress {
 pub struct Item {
     pub path: PathBuf,
     pub format: Option<Format>,
-    /// Formatos a los que se puede convertir (calculado una vez al añadirlo).
-    pub avail: Vec<Format>,
-    /// Formato de destino de este archivo (cada uno tiene el suyo).
-    pub target: Option<Format>,
+    /// Si es una carpeta o un archivo comprimido: cómo se llama ("carpeta", "ZIP", "TAR.GZ", "GZ"…).
+    pub archive: Option<String>,
+    /// Destinos posibles (calculado una vez al añadirlo).
+    pub avail: Vec<Target>,
+    /// Destino de este elemento (cada uno tiene el suyo).
+    pub target: Option<Target>,
     pub selected: bool,
     /// Cuántas veces se ha intentado convertir con el formato actual.
     pub tries: u32,
     pub status: Status,
 }
 
+impl Item {
+    /// Nombre del tipo de elemento para mostrar.
+    pub fn type_name(&self) -> String {
+        match (&self.archive, self.format) {
+            (Some(a), Some(f)) => format!("{} en {a}", f.name()),
+            (Some(a), None) => a.clone(),
+            (None, Some(f)) => f.name().to_string(),
+            (None, None) => "desconocido".to_string(),
+        }
+    }
+}
+
 pub struct Model {
     pub reg: Arc<Registry>,
+    pub areg: Arc<onwc_core::archive::ArchiveRegistry>,
     pub items: Vec<Item>,
     /// Último formato elegido: los archivos que se añadan lo heredan si les sirve.
-    last_target: Option<Format>,
+    last_target: Option<Target>,
+    /// Contraseña para abrir archivos protegidos y cifrar los ZIP/7z que se creen. Nunca se guarda.
+    pub archive_password: String,
     /// Ancla de la selección por rango (Mayús + clic).
     anchor: Option<usize>,
     pub out_dir: Option<PathBuf>,
@@ -117,6 +281,8 @@ impl Model {
     pub fn new(reg: Registry) -> Self {
         Self {
             reg: Arc::new(reg),
+            areg: Arc::new(archive_ops::archive_registry()),
+            archive_password: String::new(),
             items: Vec::new(),
             last_target: None,
             anchor: None,
@@ -150,25 +316,74 @@ impl Model {
             // Ruta absoluta sin resolver enlaces: así «-x» no se confunde con una opción
             // al abrirlo con otros programas y las repeticiones se detectan bien.
             let p = std::path::absolute(&p).unwrap_or(p);
-            if p.is_file() && !self.items.iter().any(|i| i.path == p) {
-                let format = onwc_engine::detect(&p);
-                let avail = format.map_or_else(Vec::new, |f| targets(&self.reg, f));
-                let target = self
-                    .last_target
-                    .filter(|t| avail.contains(t))
-                    .or_else(|| avail.first().copied());
-                self.items.push(Item {
-                    path: p,
-                    format,
-                    avail,
-                    target,
-                    selected: false,
-                    tries: 0,
-                    status: Status::Pending,
-                });
+            if (!p.is_file() && !p.is_dir()) || self.items.iter().any(|i| i.path == p) {
+                continue;
             }
+            let (format, archive, avail) = self.classify(&p);
+            let target = self
+                .last_target
+                .filter(|t| avail.contains(t))
+                .or_else(|| avail.first().copied());
+            self.items.push(Item {
+                path: p,
+                format,
+                archive,
+                avail,
+                target,
+                selected: false,
+                tries: 0,
+                status: Status::Pending,
+            });
         }
         self.items.len() - before
+    }
+
+    /// Qué es una ruta y qué se puede hacer con ella: documento, archivo comprimido o carpeta.
+    fn classify(&self, p: &Path) -> (Option<Format>, Option<String>, Vec<Target>) {
+        let packs = |own: Option<&ArchiveSpec>| -> Vec<Target> {
+            ARCHIVE_TARGETS
+                .iter()
+                .filter(|(ext, _)| {
+                    own.is_none_or(|o| {
+                        ArchiveSpec::from_name(&format!("x.{ext}")).map(|(s, _)| s) != Some(*o)
+                    })
+                })
+                .map(|(ext, _)| Target::Archive(ext))
+                .collect()
+        };
+        if p.is_dir() {
+            return (None, Some("carpeta".into()), packs(None));
+        }
+        if let Some(f) = onwc_engine::detect(p) {
+            let avail = targets(&self.reg, f).into_iter().map(Target::Doc).collect();
+            return (Some(f), None, avail);
+        }
+        let Some(spec) = archive_ops::detect_archive(&self.areg, p) else {
+            return (None, None, Vec::new());
+        };
+        let label = |c: Option<ArchiveKind>, l: Option<onwc_core::archive::Compression>| {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(c) = c {
+                parts.push(c.to_string().to_uppercase());
+            }
+            if let Some(l) = l {
+                parts.push(l.extension().to_uppercase());
+            }
+            parts.join(".")
+        };
+        let name = label(spec.container, spec.layer);
+        let mut avail = vec![Target::Extract];
+        if spec.container.is_some() {
+            avail.extend(packs(Some(&spec)));
+            return (None, Some(name), avail);
+        }
+        // Una capa suelta (`notas.csv.gz`): se puede descomprimir o convertir lo de dentro.
+        let inner =
+            ArchiveSpec::from_path(p).and_then(|(_, stem)| Format::from_path(Path::new(&stem)));
+        if let Some(f) = inner {
+            avail.extend(targets(&self.reg, f).into_iter().map(Target::Doc));
+        }
+        (inner, Some(name), avail)
     }
 
     /// Quita de la lista (no del disco). No se puede mientras se convierte.
@@ -246,15 +461,15 @@ impl Model {
     // ---- formatos
 
     /// Destinos posibles de un archivo.
-    pub fn item_targets(&self, i: usize) -> Vec<Format> {
+    pub fn item_targets(&self, i: usize) -> Vec<Target> {
         self.items
             .get(i)
             .map_or_else(Vec::new, |it| it.avail.clone())
     }
 
     /// Destinos posibles para todos los archivos indicados a la vez.
-    pub fn common_targets(&self, idx: &[usize]) -> Vec<Format> {
-        let mut common: Option<Vec<Format>> = None;
+    pub fn common_targets(&self, idx: &[usize]) -> Vec<Target> {
+        let mut common: Option<Vec<Target>> = None;
         for &i in idx {
             let t = self.item_targets(i);
             common = Some(match common {
@@ -269,7 +484,7 @@ impl Model {
     }
 
     /// Formato de destino de esos archivos si es el mismo para todos.
-    pub fn shared_target(&self, idx: &[usize]) -> Option<Format> {
+    pub fn shared_target(&self, idx: &[usize]) -> Option<Target> {
         let mut it = idx.iter().filter_map(|&i| self.items.get(i));
         let first = it.next()?.target?;
         it.all(|x| x.target == Some(first)).then_some(first)
@@ -277,7 +492,8 @@ impl Model {
 
     /// Fija el formato de destino de los archivos indicados (solo de los que lo admiten).
     /// Devuelve a cuántos se aplicó.
-    pub fn set_target(&mut self, idx: &[usize], to: Format) -> usize {
+    pub fn set_target(&mut self, idx: &[usize], to: impl Into<Target>) -> usize {
+        let to = to.into();
         if self.is_running() {
             return 0;
         }
@@ -310,7 +526,10 @@ impl Model {
     }
 
     pub fn unknown_files(&self) -> usize {
-        self.items.iter().filter(|i| i.format.is_none()).count()
+        self.items
+            .iter()
+            .filter(|i| i.format.is_none() && i.archive.is_none())
+            .count()
     }
 
     /// Archivos de la lista indicada que se pueden convertir (formato conocido y destino elegido).
@@ -397,7 +616,7 @@ impl Model {
         let opts = self.options();
         let overwrite = self.overwrite;
         let mut seen = vec![false; self.items.len()];
-        let mut jobs: Vec<(usize, PathBuf, Option<Format>, Format)> = Vec::new();
+        let mut jobs: Vec<(usize, PathBuf, Option<Format>, Target)> = Vec::new();
         for &i in idx {
             if let Some(it) = self.items.get(i) {
                 if let (Some(to), false) = (it.target, seen[i]) {
@@ -416,6 +635,8 @@ impl Model {
         let out_dir = self.out_dir.clone();
         self.cancel.store(false, Ordering::Relaxed);
         let cancel = Arc::clone(&self.cancel);
+        let areg = Arc::clone(&self.areg);
+        let password = Some(self.archive_password.clone()).filter(|p| !p.is_empty());
         self.rx = Some(rx);
         thread::spawn(move || {
             let wake = || {
@@ -431,26 +652,20 @@ impl Model {
                 }
                 let _ = tx.send((i, Status::Running));
                 wake();
-                let output = out_dir.as_ref().map(|d| {
-                    d.join(
-                        onwc_engine::default_output(&input, to)
-                            .file_name()
-                            .unwrap_or_default(),
-                    )
-                });
-                let req = Request {
-                    input,
+                let st = match run_job(
+                    &reg,
+                    &areg,
+                    &input,
                     from,
                     to,
-                    output,
-                    opts: opts.clone(),
+                    &opts,
                     overwrite,
-                };
-                let st = match convert_file(&reg, &req) {
-                    Ok(o) => Status::Done {
-                        output: o.output,
-                        warnings: o.warnings,
-                    },
+                    out_dir.as_deref(),
+                    &cancel,
+                    password.as_deref(),
+                ) {
+                    Ok((output, warnings)) => Status::Done { output, warnings },
+                    Err(Error::Cancelled) => Status::Cancelled,
                     Err(e) => Status::Failed(Failure::from_error(&e)),
                 };
                 if tx.send((i, st)).is_err() {
@@ -624,9 +839,11 @@ mod tests {
         let mut m = three(&d);
         // Dos Markdown comparten destinos de documento; con el CSV solo los comunes a ambos.
         let md = m.common_targets(&[0, 1]);
-        assert!(md.contains(&Format::Docx) && md.contains(&Format::Pdf));
+        assert!(md.contains(&Target::Doc(Format::Docx)) && md.contains(&Target::Doc(Format::Pdf)));
         let mixto = m.common_targets(&[0, 2]);
-        assert!(mixto.contains(&Format::Pdf) && mixto.contains(&Format::Html));
+        assert!(
+            mixto.contains(&Target::Doc(Format::Pdf)) && mixto.contains(&Target::Doc(Format::Html))
+        );
         assert!(m.common_targets(&[]).is_empty());
         // Un formato que no sirve a algún archivo se aplica solo a los que lo admiten.
         fs::write(d.join("s.srt"), "1\n00:00:01,000 --> 00:00:02,000\nhola\n").unwrap();
@@ -637,18 +854,18 @@ mod tests {
             1,
             "solo el SRT admite VTT"
         );
-        assert_eq!(m.items[3].target, Some(Format::Vtt));
-        assert_ne!(m.items[0].target, Some(Format::Vtt));
+        assert_eq!(m.items[3].target, Some(Target::Doc(Format::Vtt)));
+        assert_ne!(m.items[0].target, Some(Target::Doc(Format::Vtt)));
         // shared_target: mismo formato o ninguno.
         m.set_target(&[0, 1], Format::Html);
-        assert_eq!(m.shared_target(&[0, 1]), Some(Format::Html));
+        assert_eq!(m.shared_target(&[0, 1]), Some(Target::Doc(Format::Html)));
         assert_eq!(m.shared_target(&[0, 2]), None);
         // Los archivos nuevos heredan el último formato elegido solo si les sirve.
         fs::write(d.join("d.md"), "x").unwrap();
         m.add([d.join("d.md")]);
         assert_eq!(
             m.items[4].target,
-            Some(Format::Html),
+            Some(Target::Doc(Format::Html)),
             "último elegido: HTML"
         );
         m.set_target(&[3], Format::Vtt);
@@ -656,7 +873,7 @@ mod tests {
         m.add([d.join("e.md")]);
         assert_ne!(
             m.items[5].target,
-            Some(Format::Vtt),
+            Some(Target::Doc(Format::Vtt)),
             "VTT no sirve a un Markdown"
         );
         assert!(m.items[5].target.is_some());
@@ -939,6 +1156,248 @@ mod tests {
         wait(&mut m);
         m.remove_many(&[0]);
         assert!(m.progress().is_none());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    fn project(d: &Path) -> PathBuf {
+        let p = d.join("proyecto");
+        fs::create_dir_all(p.join("sub")).unwrap();
+        fs::write(p.join("a.txt"), "hola\n").unwrap();
+        fs::write(p.join("sub/b.txt"), "adios\n".repeat(2000)).unwrap();
+        p
+    }
+
+    #[test]
+    fn carpetas_y_archivos_comprimidos_se_clasifican_y_ofrecen_sus_acciones() {
+        let d = tmp("clasifica");
+        let p = project(&d);
+        let areg = archive_ops::archive_registry();
+        let st = ArchiveSettings::default();
+        archive_ops::pack(
+            &areg,
+            std::slice::from_ref(&p),
+            &d.join("p.zip"),
+            &[],
+            false,
+            &st,
+        )
+        .unwrap();
+        archive_ops::pack(
+            &areg,
+            std::slice::from_ref(&p),
+            &d.join("p.tar.gz"),
+            &[],
+            false,
+            &st,
+        )
+        .unwrap();
+        fs::write(d.join("datos.csv"), "a,b\n1,2\n").unwrap();
+        archive_ops::pack(
+            &areg,
+            &[d.join("datos.csv")],
+            &d.join("datos.csv.gz"),
+            &[],
+            false,
+            &st,
+        )
+        .unwrap();
+        fs::remove_file(d.join("datos.csv")).unwrap();
+        // Un DOCX es un ZIP por dentro, pero sigue siendo un documento.
+        let md = d.join("nota.md");
+        fs::write(&md, "# Hola\n").unwrap();
+        let docx = d.join("nota.docx");
+        convert_file(
+            &onwc_engine::registry(),
+            &Request {
+                input: md,
+                from: None,
+                to: Format::Docx,
+                output: Some(docx.clone()),
+                opts: Options::default(),
+                overwrite: false,
+            },
+        )
+        .unwrap();
+        fs::write(d.join("raro.bin"), [1u8, 2, 3]).unwrap();
+
+        let mut m = Model::new(onwc_engine::registry());
+        let names = [
+            "proyecto",
+            "p.zip",
+            "p.tar.gz",
+            "datos.csv.gz",
+            "nota.docx",
+            "raro.bin",
+        ];
+        assert_eq!(m.add(names.map(|n| d.join(n))), 6);
+        let by = |n: &str| m.items.iter().find(|i| file_name(&i.path) == n).unwrap();
+
+        let dir = by("proyecto");
+        assert_eq!(dir.type_name(), "carpeta");
+        assert_eq!(dir.avail.len(), ARCHIVE_TARGETS.len());
+        assert_eq!(dir.target, Some(Target::Archive("zip")));
+
+        let z = by("p.zip");
+        assert_eq!(z.type_name(), "ZIP");
+        assert_eq!(z.target, Some(Target::Extract), "extraer es lo primero");
+        assert!(
+            !z.avail.contains(&Target::Archive("zip")),
+            "no se ofrece convertir a lo mismo"
+        );
+        assert!(z.avail.contains(&Target::Archive("7z")));
+        let tgz = by("p.tar.gz");
+        assert_eq!(tgz.type_name(), "TAR.GZ");
+        assert!(
+            !tgz.avail.contains(&Target::Archive("tar.gz"))
+                && tgz.avail.contains(&Target::Archive("zip"))
+        );
+
+        let capa = by("datos.csv.gz");
+        assert_eq!(capa.format, Some(Format::Csv));
+        assert_eq!(capa.type_name(), "CSV en GZ");
+        assert!(
+            capa.avail.contains(&Target::Extract)
+                && capa.avail.contains(&Target::Doc(Format::Json))
+        );
+
+        let doc = by("nota.docx");
+        assert!(doc.archive.is_none() && doc.format == Some(Format::Docx));
+        assert!(doc.avail.iter().all(|t| matches!(t, Target::Doc(_))));
+
+        assert!(by("raro.bin").avail.is_empty());
+        assert_eq!(m.unknown_files(), 1, "solo el .bin es desconocido");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn comprimir_extraer_y_convertir_desde_la_lista() {
+        let d = tmp("acciones");
+        let p = project(&d);
+        let mut m = Model::new(onwc_engine::registry());
+        m.add([p.clone()]);
+        // Comprimir la carpeta a 7z.
+        m.set_target(&[0], Target::Archive("7z"));
+        m.start(&[0]);
+        wait(&mut m);
+        let Status::Done { output, .. } = &m.items[0].status else {
+            panic!("{:?}", m.items[0].status)
+        };
+        assert_eq!(output, &d.join("proyecto.7z"));
+        // Con el archivo ya hecho, otra vez falla sin tocarlo y explica qué hacer.
+        m.start(&[0]);
+        wait(&mut m);
+        let Status::Failed(f) = &m.items[0].status else {
+            panic!("debía fallar")
+        };
+        assert!(
+            f.hint.as_deref().unwrap_or("").contains("Reemplazar"),
+            "{f:?}"
+        );
+        // Extraer ese 7z a una carpeta de salida elegida.
+        let out = d.join("salida");
+        let mut m = Model::new(onwc_engine::registry());
+        m.out_dir = Some(out.clone());
+        m.add([d.join("proyecto.7z")]);
+        assert_eq!(m.items[0].target, Some(Target::Extract));
+        m.start(&[0]);
+        wait(&mut m);
+        assert!(done(&m, 0), "{:?}", m.items[0].status);
+        assert_eq!(
+            fs::read_to_string(out.join("proyecto/proyecto/a.txt")).unwrap(),
+            "hola\n"
+        );
+        // Convertir 7z → tar.zst y de ahí → zip.
+        m.out_dir = None;
+        m.set_target(&[0], Target::Archive("tar.zst"));
+        m.start(&[0]);
+        wait(&mut m);
+        assert!(
+            done(&m, 0) && d.join("proyecto.tar.zst").exists(),
+            "{:?}",
+            m.items[0].status
+        );
+        // Una capa suelta: convertir lo de dentro.
+        let areg = archive_ops::archive_registry();
+        fs::write(d.join("t.csv"), "x,y\n1,2\n").unwrap();
+        archive_ops::pack(
+            &areg,
+            &[d.join("t.csv")],
+            &d.join("t.csv.xz"),
+            &[],
+            false,
+            &ArchiveSettings::default(),
+        )
+        .unwrap();
+        let mut m = Model::new(onwc_engine::registry());
+        m.add([d.join("t.csv.xz")]);
+        m.set_target(&[0], Format::Tsv);
+        m.start(&[0]);
+        wait(&mut m);
+        assert!(done(&m, 0), "{:?}", m.items[0].status);
+        assert_eq!(fs::read_to_string(d.join("t.tsv")).unwrap(), "x\ty\n1\t2\n");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn contrasena_de_archivos_y_cancelacion() {
+        let d = tmp("clave");
+        let p = project(&d);
+        let areg = archive_ops::archive_registry();
+        let enc = ArchiveSettings {
+            opts: ArchiveOptions {
+                password: Some("s3creta".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        archive_ops::pack(&areg, &[p], &d.join("c.zip"), &[], false, &enc).unwrap();
+        let mut m = Model::new(onwc_engine::registry());
+        m.add([d.join("c.zip")]);
+        m.start(&[0]);
+        wait(&mut m);
+        let Status::Failed(f) = &m.items[0].status else {
+            panic!("debía pedir contraseña")
+        };
+        assert!(
+            f.hint
+                .as_deref()
+                .unwrap_or("")
+                .contains("Contraseña de archivos"),
+            "{f:?}"
+        );
+        assert!(!d.join("c").exists(), "no queda nada a medias");
+        m.archive_password = "mala".into();
+        m.start(&[0]);
+        wait(&mut m);
+        assert!(matches!(m.items[0].status, Status::Failed(_)));
+        m.archive_password = "s3creta".into();
+        m.start(&[0]);
+        wait(&mut m);
+        assert!(done(&m, 0), "{:?}", m.items[0].status);
+        assert_eq!(
+            fs::read_to_string(d.join("c/proyecto/a.txt")).unwrap(),
+            "hola\n"
+        );
+        // Cancelar nada más lanzar (la carrera es real): acaba cancelado o ya hecho, pero sin restos.
+        // La cancelación a mitad de un archivo grande se prueba en el motor (`limites_y_cancelacion…`).
+        let mut m = Model::new(onwc_engine::registry());
+        m.archive_password = "s3creta".into();
+        m.overwrite = true;
+        m.add([d.join("c.zip")]);
+        m.start(&[0]);
+        m.cancel();
+        wait(&mut m);
+        assert!(matches!(
+            m.items[0].status,
+            Status::Cancelled | Status::Done { .. }
+        ));
+        let sobras: Vec<_> = fs::read_dir(&d)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains("onwc-"))
+            .collect();
+        assert!(sobras.is_empty(), "{sobras:?}");
         fs::remove_dir_all(d).unwrap();
     }
 }

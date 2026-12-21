@@ -4,8 +4,8 @@ mod model;
 
 use eframe::egui::{self, Key, Modifiers};
 use files::Clip;
-use model::{file_name, Item, Model, Status, ENCODINGS};
-use onwc_core::{text::LineEnding, Format};
+use model::{file_name, Item, Model, Status, Target, ENCODINGS};
+use onwc_core::text::LineEnding;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -23,7 +23,7 @@ enum Dialog {
 #[derive(Clone)]
 enum Action {
     Convert(Vec<usize>),
-    ConvertTo(Vec<usize>, Format),
+    ConvertTo(Vec<usize>, Target),
     Open(Vec<usize>),
     RevealOriginal(Vec<usize>),
     OpenResult(Vec<usize>),
@@ -37,6 +37,7 @@ enum Action {
     Remove(Vec<usize>),
     Delete(Vec<usize>),
     PickFiles,
+    PickFolder,
     Clear,
 }
 
@@ -47,9 +48,9 @@ struct Events {
     /// Casilla de una fila.
     check: Option<usize>,
     /// Formato elegido en el desplegable de una fila.
-    row_target: Option<(usize, Format)>,
+    row_target: Option<(usize, Target)>,
     /// Formato elegido para toda la selección.
-    sel_target: Option<Format>,
+    sel_target: Option<Target>,
     select_all: Option<bool>,
     action: Option<Action>,
 }
@@ -89,6 +90,20 @@ impl App {
         {
             let n = self.m.add(f);
             self.notice = format!("Añadidos {n} archivo(s).");
+        }
+    }
+
+    fn pick_folder_to_pack(&mut self) {
+        if let Some(d) = rfd::FileDialog::new()
+            .set_title("Carpeta que se va a comprimir")
+            .pick_folder()
+        {
+            let n = self.m.add([d]);
+            self.notice = if n == 0 {
+                "Esa carpeta ya está en la lista.".into()
+            } else {
+                "Carpeta añadida: elija el formato (ZIP, 7z, TAR…) y pulse Convertir.".into()
+            };
         }
     }
 
@@ -277,6 +292,7 @@ impl App {
                 }
             }
             Action::PickFiles => self.pick_files(),
+            Action::PickFolder => self.pick_folder_to_pack(),
             Action::Clear => self.m.clear(),
         }
     }
@@ -438,9 +454,9 @@ impl App {
                             ui.end_row();
                             if let Some(it) = i.and_then(|i| self.m.items.get(i)) {
                                 ui.label("Formato:");
-                                ui.label(it.format.map_or("desconocido", |f| f.name()));
+                                ui.label(it.type_name());
                                 ui.end_row();
-                                ui.label("Se convertirá a:");
+                                ui.label("Destino:");
                                 ui.label(it.target.map_or("—", |f| f.name()));
                                 ui.end_row();
                                 if let Status::Done { output, .. } = &it.status {
@@ -654,10 +670,7 @@ impl App {
                                 ev.click = Some((i, ui.input(|i| i.modifiers)));
                             }
                             menu_targets.push(r);
-                            ui.weak(format!(
-                                "({})",
-                                it.format.map_or("desconocido", |f| f.name())
-                            ));
+                            ui.weak(format!("({})", it.type_name()));
                         });
                     });
                 });
@@ -757,23 +770,32 @@ struct StatusView {
 }
 
 fn status_view(it: &Item) -> Option<StatusView> {
-    let to = it.target.map_or("?", |t| t.name());
+    let target = it.target;
+    let to = target.map_or("?", |t| t.name());
     let plain = |color, text: String| StatusView {
         color,
         text,
         details: Vec::new(),
         spinner: false,
     };
+    let working = match target {
+        Some(Target::Extract) => "Extrayendo…".to_string(),
+        Some(Target::Archive(_)) => format!("Comprimiendo a {to}…"),
+        _ => format!("Convirtiendo a {to}…"),
+    };
+    let done = |output: &Path, extra: &str| match target {
+        Some(Target::Extract) => format!("Extraído{extra}: {}", file_name(output)),
+        Some(Target::Archive(_)) => format!("Creado {to}{extra}: {}", file_name(output)),
+        _ => format!("Convertido a {to}{extra}: {}", file_name(output)),
+    };
     Some(match &it.status {
         Status::Pending => return None,
         Status::Queued => plain(egui::Color32::GRAY, "En cola…".into()),
         Status::Running => StatusView {
             spinner: true,
-            ..plain(BLUE, format!("Convirtiendo a {to}…"))
+            ..plain(BLUE, working)
         },
-        Status::Done { output, warnings } if warnings.is_empty() => {
-            plain(GREEN, format!("Convertido a {to}: {}", file_name(output)))
-        }
+        Status::Done { output, warnings } if warnings.is_empty() => plain(GREEN, done(output, "")),
         Status::Done { output, warnings } => StatusView {
             details: warnings
                 .iter()
@@ -781,10 +803,7 @@ fn status_view(it: &Item) -> Option<StatusView> {
                 // La fuente por defecto no tiene la flecha: se dice con una palabra.
                 .map(|w| w.replace(" → ", " a "))
                 .collect(),
-            ..plain(
-                AMBER,
-                format!("Convertido a {to} con avisos: {}", file_name(output)),
-            )
+            ..plain(AMBER, done(output, " con avisos"))
         },
         Status::Cancelled => plain(egui::Color32::GRAY, "Cancelado".into()),
         Status::Failed(f) => {
@@ -793,18 +812,19 @@ fn status_view(it: &Item) -> Option<StatusView> {
             } else {
                 String::new()
             };
+            let what = match target {
+                Some(Target::Extract) => "extraer".to_string(),
+                Some(Target::Archive(_)) => format!("comprimir a {to}"),
+                _ => format!("convertir a {to}"),
+            };
             StatusView {
                 details: f.hint.iter().cloned().collect(),
-                ..plain(
-                    RED,
-                    format!("No se pudo convertir a {to}{intento}: {}", f.message),
-                )
+                ..plain(RED, format!("No se pudo {what}{intento}: {}", f.message))
             }
         }
     })
 }
 
-/// Color de la franja lateral y del fondo suave de una fila.
 fn row_tint(s: &Status) -> Option<egui::Color32> {
     match s {
         Status::Done { warnings, .. } if warnings.is_empty() => Some(GREEN),
@@ -929,6 +949,17 @@ impl eframe::App for App {
                     });
                     ui.checkbox(&mut self.m.overwrite, "Reemplazar archivos existentes");
                     ui.horizontal(|ui| {
+                        ui.label("Contraseña de archivos:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.m.archive_password)
+                                .password(true)
+                                .desired_width(160.0),
+                        )
+                        .on_hover_text(
+                            "Sirve para abrir archivos comprimidos protegidos y para cifrar los ZIP y 7z que se creen. No se guarda.",
+                        );
+                    });
+                    ui.horizontal(|ui| {
                         ui.label("Codificación de texto, entrada:");
                         egui::ComboBox::from_id_salt("cod-in")
                             .selected_text(self.m.from_encoding.clone())
@@ -1041,6 +1072,13 @@ impl eframe::App for App {
                     .clicked()
                 {
                     ev.action = Some(Action::PickFiles);
+                }
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Comprimir carpeta…"))
+                    .on_hover_text("Añade una carpeta para comprimirla a ZIP, 7z o TAR")
+                    .clicked()
+                {
+                    ev.action = Some(Action::PickFolder);
                 }
                 if ui
                     .add(egui::Button::new("Pegar"))
