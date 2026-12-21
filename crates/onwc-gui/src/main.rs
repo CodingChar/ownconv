@@ -97,11 +97,18 @@ impl eframe::App for App {
                 });
                 ui.toggle_value(&mut self.show_options, "Opciones");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = if busy { "Convirtiendo…" } else { "Convertir" };
-                    if ui
+                    let size = egui::vec2(110.0, 26.0);
+                    if busy {
+                        if ui
+                            .add(egui::Button::new("Cancelar").min_size(size))
+                            .clicked()
+                        {
+                            self.m.cancel();
+                        }
+                    } else if ui
                         .add_enabled(
                             self.m.can_start(),
-                            egui::Button::new(label).min_size(egui::vec2(110.0, 26.0)),
+                            egui::Button::new("Convertir").min_size(size),
                         )
                         .clicked()
                     {
