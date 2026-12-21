@@ -11,6 +11,7 @@ pub mod render;
 pub mod rtf;
 pub mod sheets;
 pub mod slides;
+pub mod slides_write;
 pub mod sniff;
 pub use sheets::table_to_xlsx;
 pub(crate) mod xml;
@@ -56,6 +57,8 @@ pub fn write_document(f: Format, doc: &Document, out: &mut dyn Write) -> Result<
         Format::Rtf => out.write_all(rtf::write(doc).as_bytes())?,
         Format::Docx => out.write_all(&docx_write::write(doc)?)?,
         Format::Odt => out.write_all(&odt_write::write(doc)?)?,
+        Format::Pptx => out.write_all(&slides_write::write_pptx(doc)?)?,
+        Format::Odp => out.write_all(&slides_write::write_odp(doc)?)?,
         _ => return Err(Error::NoRoute { from: f, to: f }),
     }
     Ok(())
@@ -76,6 +79,7 @@ impl Converter for ViaModel {
     }
     fn loss(&self) -> Loss {
         match (self.from, self.to) {
+            (_, Format::Pptx | Format::Odp) => Loss::Possible("cada título de nivel superior abre una diapositiva; diseño sencillo, sin imágenes ni animaciones"),
             (Format::Ppt, _) => Loss::Possible("solo se conserva el texto; se pierden imágenes, diseño y animaciones"),
             (Format::Doc, _) => Loss::Possible("solo se conserva el texto, las tablas y los enlaces; se pierden estilos, imágenes y diseño"),
             (Format::Pptx | Format::Odp, _) => Loss::Possible("solo se conserva el texto, las listas y las tablas; se pierden imágenes, diseño y animaciones"),
@@ -125,6 +129,14 @@ pub fn register_all(r: &mut Registry) {
     for f in [Csv, Tsv] {
         for to in [Xlsx, Ods] {
             r.register(sheets::TableToSheet { from: f, to });
+        }
+    }
+    // Hacia presentaciones: cada título de nivel superior abre una diapositiva.
+    for t in [Pptx, Odp] {
+        for f in [Txt, Markdown, Html, Docx, Odt, Rtf, Doc, Pptx, Odp, Ppt] {
+            if f != t {
+                r.register(ViaModel { from: f, to: t });
+            }
         }
     }
     for p in [Pptx, Odp, Ppt, Doc] {

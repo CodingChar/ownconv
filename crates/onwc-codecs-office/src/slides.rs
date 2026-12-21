@@ -368,6 +368,30 @@ pub fn read_odp(bytes: Vec<u8>) -> Result<Document> {
     let content = zipio::entry(&mut z, "content.xml")?
         .ok_or_else(|| Error::Invalid("el ODP no contiene content.xml".into()))?;
     let evs = parse(&content)?;
+    // Estilos de texto con negrita o cursiva (por nombre).
+    let mut fmt: HashMap<String, (bool, bool)> = HashMap::new();
+    {
+        let mut cur_style: Option<String> = None;
+        for e in &evs {
+            match e {
+                Ev::Start(n, a) if n == "style:style" => {
+                    cur_style = attr(a, "style:name").map(str::to_string)
+                }
+                Ev::Start(n, a) if n == "style:text-properties" => {
+                    if let Some(name) = &cur_style {
+                        let b = matches!(attr(a, "fo:font-weight"), Some("bold" | "700"));
+                        let i = attr(a, "fo:font-style") == Some("italic");
+                        if b || i {
+                            fmt.insert(name.clone(), (b, i));
+                        }
+                    }
+                }
+                Ev::End(n) if n == "style:style" => cur_style = None,
+                _ => {}
+            }
+        }
+    }
+    let mut spans: Vec<(bool, bool)> = Vec::new();
     let mut slides: Vec<Slide> = Vec::new();
     let mut cur: Option<Slide> = None;
     // Marco actual: clase (title, subtitle, outline, notes…).
@@ -420,6 +444,13 @@ pub fn read_odp(bytes: Vec<u8>) -> Result<Document> {
                         p.push(Inline::Break);
                     }
                 }
+                "text:span" => {
+                    let f = attr(&a, "text:style-name")
+                        .and_then(|n| fmt.get(n))
+                        .copied()
+                        .unwrap_or((false, false));
+                    spans.push(f);
+                }
                 "text:s" => {
                     if let Some(p) = para.as_mut() {
                         p.push(Inline::Text(" ".into()));
@@ -434,10 +465,16 @@ pub fn read_odp(bytes: Vec<u8>) -> Result<Document> {
             },
             Ev::Text(t) => {
                 if let Some(p) = para.as_mut() {
-                    p.push(Inline::Text(t));
+                    let (b, i) = spans
+                        .iter()
+                        .fold((false, false), |acc, s| (acc.0 || s.0, acc.1 || s.1));
+                    p.extend(wrap(vec![Inline::Text(t)], b, i));
                 }
             }
             Ev::End(n) => match n.as_str() {
+                "text:span" => {
+                    spans.pop();
+                }
                 "text:list" => list_depth = list_depth.saturating_sub(1),
                 "text:h" | "text:p" => {
                     let Some(p) = para.take() else { continue };

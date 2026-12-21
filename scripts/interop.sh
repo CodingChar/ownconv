@@ -51,6 +51,20 @@ for f in docx odt rtf; do
   want="# Título ñ"; [ "$f" = rtf ] && want="Título ñ"
   check "onwc lee $f de LibreOffice" "$want" "$T/back_$f.md"
 done
+for f in pptx odp; do
+  "$ONWC" convert -q "$T/doc.md" --to $f
+  soffice --headless --convert-to pdf --outdir "$T/o_$f" "$T/doc.$f" >/dev/null 2>&1
+  pdftotext -layout "$T/o_$f/doc.pdf" "$T/o_$f/doc.pdf.txt" 2>/dev/null
+  check "LibreOffice abre $f (título)" "Título ñ" "$T/o_$f/doc.pdf.txt"
+  check "LibreOffice abre $f (tabla)" "dos" "$T/o_$f/doc.pdf.txt"
+done
+for f in pptx odp; do
+  # LibreOffice reescribe nuestra presentación y onwc debe poder leerla de vuelta.
+  mkdir -p "$T/lo_$f"
+  soffice --headless --convert-to $f --outdir "$T/lo_$f" "$T/doc.$f" >/dev/null 2>&1
+  "$ONWC" convert -q "$T/lo_$f/doc.$f" --to md -o "$T/back_pres_$f.md"
+  check "onwc lee $f reescrito por LibreOffice" "Título ñ" "$T/back_pres_$f.md"
+done
 if command -v pdftotext >/dev/null; then
   for f in md csv; do
     src="$T/doc.md"; [ $f = csv ] && src="$T/t.csv"

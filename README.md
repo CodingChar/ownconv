@@ -15,8 +15,10 @@ Conversiones disponibles (todas locales, en Rust puro):
 - Documentos: DOCX, ODT y RTF ↔ TXT, Markdown, HTML y entre sí, sobre un modelo común
   (títulos, párrafos, listas anidadas, citas, código, tablas, enlaces, negrita, cursiva).
 - DOC y PPT antiguos (solo lectura): texto, tablas y enlaces de DOC; texto de cada diapositiva de PPT.
-- Presentaciones: PPTX y ODP (solo lectura) → TXT, Markdown, HTML, RTF, DOCX, ODT y PDF. Se conservan títulos,
-  listas con niveles, tablas y notas del orador; se pierden imágenes, diseño y animaciones.
+- Presentaciones: PPTX y ODP ↔ TXT, Markdown, HTML, RTF, DOCX, ODT, DOC, PPT y entre sí; también a PDF.
+  Al leer se conservan títulos, listas con niveles, tablas y notas del orador; se pierden imágenes, diseño y
+  animaciones. Al escribir, cada título de nivel superior abre una diapositiva (diseño sencillo, 16:9). Las
+  presentaciones generadas se verifican con LibreOffice; no se han podido probar con PowerPoint.
 - Hojas de cálculo: XLSX, XLS (solo lectura), ODS ↔ CSV/TSV/HTML/JSON y entre sí; `--sheet` elige hoja,
   `--all-sheets` exporta una por archivo.
 - PDF de salida: desde TXT, Markdown, HTML, RTF, DOCX, ODT, CSV, TSV, XLSX, XLS y ODS
@@ -39,7 +41,7 @@ Conversiones disponibles (todas locales, en Rust puro):
 Rendimiento medido (CSV de 1 millón de filas): CSV→XLSX 5,3 s con 35 MB de memoria; CSV→ODS 5,3 s con 28 MB;
 CSV→TSV de 79 MB en 0,3 s con 7 MB. Leer XLSX grande sí carga la hoja en memoria (≈ 470 MB por millón de filas).
 
-Fuera de alcance por ahora (sin implementación en Rust puro): escribir presentaciones, OCR,
+Fuera de alcance por ahora (sin implementación en Rust puro):  OCR,
 imágenes, video, y escribir MP3/AAC/OGG/Opus/WMA (no hay codificadores en Rust puro de calidad suficiente;
 Opus y WMA tampoco se pueden leer). Quedan en la hoja de ruta; las conversiones sin ruta se informan como tal.
 
