@@ -39,10 +39,10 @@ jobs:
         if: runner.os == 'Linux'
         env:
           ONWC_REQUIRE_TOOLS: "1"
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --no-fail-fast
       - name: Pruebas
         if: runner.os != 'Linux'
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --no-fail-fast
       - name: Interoperabilidad con LibreOffice, Poppler y FFmpeg
         if: runner.os == 'Linux'
         run: |

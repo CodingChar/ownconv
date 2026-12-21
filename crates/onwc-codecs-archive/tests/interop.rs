@@ -108,6 +108,11 @@ fn tar_nuestro_lo_extrae_gnu_tar_y_el_suyo_lo_leemos() {
         .arg("-C")
         .arg(t.join("x")));
     for (m, d) in &want {
+        // El `tar.exe` de Windows (bsdtar) usa la página de códigos del sistema y estropea los
+        // nombres no ASCII. Nuestro manejo de Unicode se comprueba en las pruebas de ida y vuelta.
+        if cfg!(windows) && !m.path.is_ascii() {
+            continue;
+        }
         let p = t.join("x").join(m.path.trim_end_matches('/'));
         match m.kind {
             EntryKind::File => {
@@ -128,9 +133,11 @@ fn tar_nuestro_lo_extrae_gnu_tar_y_el_suyo_lo_leemos() {
     }
     // GNU tar → nuestra lectura, con nombres largos y Unicode.
     let src = t.join("src");
-    fs::create_dir_all(src.join("ñ/日本")).unwrap();
+    // En Windows solo ASCII, por la misma razón que arriba.
+    let dir = if cfg!(windows) { "n/jp" } else { "ñ/日本" };
+    fs::create_dir_all(src.join(dir)).unwrap();
     let long = "l".repeat(120);
-    fs::write(src.join(format!("ñ/日本/{long}.txt")), b"largo").unwrap();
+    fs::write(src.join(format!("{dir}/{long}.txt")), b"largo").unwrap();
     fs::write(src.join("a b.txt"), b"espacio").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink("a b.txt", src.join("enlace")).unwrap();
@@ -151,7 +158,7 @@ fn tar_nuestro_lo_extrae_gnu_tar_y_el_suyo_lo_leemos() {
         .iter()
         .map(|(m, _)| m.path.trim_start_matches("./").to_string())
         .collect();
-    assert!(names.contains(&format!("ñ/日本/{long}.txt")), "{names:?}");
+    assert!(names.contains(&format!("{dir}/{long}.txt")), "{names:?}");
     let spaced = got
         .iter()
         .find(|(m, _)| m.path.ends_with("a b.txt"))
