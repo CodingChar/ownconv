@@ -1,6 +1,6 @@
 //! Lógica de la interfaz sin dependencias gráficas: lista de archivos, formato de destino
 //! común, y ejecución en un hilo con avance por canal. Así se puede probar sin pantalla.
-use onwc_core::{text::LineEnding, Format, Options, Registry};
+use onwc_core::{text::LineEnding, Error, Format, Options, Registry};
 use onwc_engine::{convert_file, targets, Request};
 use std::{
     path::{Path, PathBuf},
@@ -14,14 +14,60 @@ use std::{
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
+    /// Sin convertir todavía (o con un formato nuevo desde el último intento).
     Pending,
+    /// Pedido, esperando su turno en la tanda.
+    Queued,
     Running,
     Done {
         output: PathBuf,
         warnings: Vec<String>,
     },
-    Failed(String),
+    Failed(Failure),
     Cancelled,
+}
+
+/// Por qué falló una conversión y, cuando se sabe, qué puede hacer el usuario.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Failure {
+    pub message: String,
+    pub hint: Option<String>,
+}
+
+impl Failure {
+    pub fn from_error(e: &Error) -> Self {
+        match e {
+            Error::NeedsOcr => Self {
+                message: "el PDF no tiene texto seleccionable (parece un escaneo)".into(),
+                hint: Some(
+                    "Elegir otro formato no ayuda: todos necesitan el texto. Hace falta OCR, que aún no está disponible."
+                        .into(),
+                ),
+            },
+            Error::Exists(p) => Self {
+                message: format!("{} ya existe", file_name(p)),
+                hint: Some(
+                    "Active «Reemplazar archivos existentes» en Opciones o elija otra carpeta de salida."
+                        .into(),
+                ),
+            },
+            e => Self {
+                message: e.to_string(),
+                hint: None,
+            },
+        }
+    }
+}
+
+/// Avance de la última tanda de conversión.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Progress {
+    pub total: usize,
+    pub finished: usize,
+    pub ok: usize,
+    pub warned: usize,
+    pub failed: usize,
+    pub cancelled: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -33,6 +79,8 @@ pub struct Item {
     /// Formato de destino de este archivo (cada uno tiene el suyo).
     pub target: Option<Format>,
     pub selected: bool,
+    /// Cuántas veces se ha intentado convertir con el formato actual.
+    pub tries: u32,
     pub status: Status,
 }
 
@@ -50,6 +98,10 @@ pub struct Model {
     pub eol: Option<LineEnding>,
     rx: Option<Receiver<(usize, Status)>>,
     cancel: Arc<AtomicBool>,
+    /// Archivos de la última tanda (para el resumen y la barra de avance).
+    last_run: Vec<usize>,
+    /// Se llama desde el hilo de trabajo cada vez que algo cambia, para despertar la interfaz.
+    waker: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 pub const ENCODINGS: &[&str] = &[
@@ -75,7 +127,15 @@ impl Model {
             eol: None,
             rx: None,
             cancel: Arc::new(AtomicBool::new(false)),
+            last_run: Vec::new(),
+            waker: None,
         }
+    }
+
+    /// La interfaz registra aquí cómo despertarse: el hilo de trabajo no puede esperar a que haya
+    /// un evento de ratón para que se vea el resultado.
+    pub fn set_waker(&mut self, f: impl Fn() + Send + Sync + 'static) {
+        self.waker = Some(Arc::new(f));
     }
 
     pub fn is_running(&self) -> bool {
@@ -103,6 +163,7 @@ impl Model {
                     avail,
                     target,
                     selected: false,
+                    tries: 0,
                     status: Status::Pending,
                 });
             }
@@ -122,12 +183,15 @@ impl Model {
             keep
         });
         self.anchor = None;
+        // Los índices de la tanda ya no valen.
+        self.last_run.clear();
     }
 
     pub fn clear(&mut self) {
         if !self.is_running() {
             self.items.clear();
             self.anchor = None;
+            self.last_run.clear();
         }
     }
 
@@ -222,8 +286,22 @@ impl Model {
             .copied()
             .filter(|&i| self.items.get(i).is_some_and(|it| it.avail.contains(&to)))
             .collect();
+        let mut stale_run = false;
         for &i in &ok {
-            self.items[i].target = Some(to);
+            let it = &mut self.items[i];
+            if it.target != Some(to) {
+                // Con otro formato, el resultado o el error anterior ya no dice nada del nuevo intento.
+                it.target = Some(to);
+                it.status = Status::Pending;
+                it.tries = 0;
+                if self.last_run.contains(&i) {
+                    // El resumen de la tanda ya no describe lo que hay en pantalla.
+                    stale_run = true;
+                }
+            }
+        }
+        if stale_run {
+            self.last_run.clear();
         }
         if !ok.is_empty() {
             self.last_target = Some(to);
@@ -328,19 +406,30 @@ impl Model {
             }
         }
         for (i, ..) in &jobs {
-            self.items[*i].status = Status::Pending;
+            let it = &mut self.items[*i];
+            it.status = Status::Queued;
+            it.tries += 1;
         }
+        self.last_run = jobs.iter().map(|j| j.0).collect();
+        let waker = self.waker.clone();
         let out_dir = self.out_dir.clone();
         self.cancel.store(false, Ordering::Relaxed);
         let cancel = Arc::clone(&self.cancel);
         self.rx = Some(rx);
         thread::spawn(move || {
+            let wake = || {
+                if let Some(w) = &waker {
+                    w();
+                }
+            };
             for (i, input, from, to) in jobs {
                 if cancel.load(Ordering::Relaxed) {
                     let _ = tx.send((i, Status::Cancelled));
+                    wake();
                     continue;
                 }
                 let _ = tx.send((i, Status::Running));
+                wake();
                 let output = out_dir.as_ref().map(|d| {
                     d.join(
                         onwc_engine::default_output(&input, to)
@@ -361,12 +450,17 @@ impl Model {
                         output: o.output,
                         warnings: o.warnings,
                     },
-                    Err(e) => Status::Failed(e.to_string()),
+                    Err(e) => Status::Failed(Failure::from_error(&e)),
                 };
                 if tx.send((i, st)).is_err() {
                     return;
                 }
+                wake();
             }
+            // Se cierra el canal y se avisa una última vez: así la interfaz ve que terminó
+            // aunque nadie mueva el ratón.
+            drop(tx);
+            wake();
         });
     }
 
@@ -398,35 +492,54 @@ impl Model {
         changed
     }
 
-    pub fn summary(&self) -> String {
-        let done = self
-            .items
-            .iter()
-            .filter(|i| matches!(i.status, Status::Done { .. }))
-            .count();
-        let failed = self
-            .items
-            .iter()
-            .filter(|i| matches!(i.status, Status::Failed(_)))
-            .count();
-        let cancelled = self
-            .items
-            .iter()
-            .filter(|i| i.status == Status::Cancelled)
-            .count();
-        let extra = if cancelled > 0 {
-            format!(", {cancelled} cancelado(s)")
-        } else {
-            String::new()
-        };
-        match (done, failed) {
-            (0, 0) if cancelled > 0 => format!("{cancelled} cancelado(s)"),
-            (0, 0) => String::new(),
-            (d, 0) if cancelled > 0 => format!("{d} convertido(s){extra}"),
-            (d, f) if cancelled > 0 => format!("{d} convertido(s), {f} con error{extra}"),
-            (d, 0) => format!("{d} convertido(s)"),
-            (d, f) => format!("{d} convertido(s), {f} con error"),
+    /// Avance de la última tanda; `None` si no hubo ninguna (o se vació la lista).
+    pub fn progress(&self) -> Option<Progress> {
+        if self.last_run.is_empty() {
+            return None;
         }
+        let mut p = Progress {
+            total: self.last_run.len(),
+            ..Default::default()
+        };
+        for it in self.last_run.iter().filter_map(|&i| self.items.get(i)) {
+            match &it.status {
+                Status::Done { warnings, .. } if warnings.is_empty() => p.ok += 1,
+                Status::Done { .. } => p.warned += 1,
+                Status::Failed(_) => p.failed += 1,
+                Status::Cancelled => p.cancelled += 1,
+                Status::Pending | Status::Queued | Status::Running => continue,
+            }
+            p.finished += 1;
+        }
+        Some(p)
+    }
+
+    /// Oculta el resumen de la última tanda (no toca el estado de cada archivo).
+    pub fn dismiss_summary(&mut self) {
+        if !self.is_running() {
+            self.last_run.clear();
+        }
+    }
+
+    /// Texto del resultado de la última tanda; vacío si no hay resultados que contar.
+    pub fn summary(&self) -> String {
+        let Some(p) = self.progress() else {
+            return String::new();
+        };
+        let mut parts = Vec::new();
+        if p.ok + p.warned > 0 || (p.failed == 0 && p.cancelled == 0) {
+            parts.push(format!("{} convertido(s)", p.ok + p.warned));
+        }
+        if p.failed > 0 {
+            parts.push(format!("{} con error", p.failed));
+        }
+        if p.cancelled > 0 {
+            parts.push(format!("{} cancelado(s)", p.cancelled));
+        }
+        if p.finished == 0 {
+            return String::new();
+        }
+        parts.join(", ")
     }
 }
 
@@ -498,7 +611,7 @@ mod tests {
         m.start(&m.all_indices());
         wait(&mut m);
         assert!(done(&m, 0) && done(&m, 2));
-        assert!(matches!(&m.items[1].status, Status::Failed(e) if e.contains("ya existe")));
+        assert!(matches!(&m.items[1].status, Status::Failed(f) if f.message.contains("ya existe")));
         assert!(d.join("a.docx").exists() && d.join("c.xlsx").exists());
         assert_eq!(m.summary(), "2 convertido(s), 1 con error");
         fs::remove_dir_all(d).unwrap();
@@ -705,6 +818,126 @@ mod tests {
             "ya no existe: error y sigue en la lista"
         );
         assert_eq!(m.items.len(), 1);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// PNG blanco de 8×8: sirve de «escaneo» (al pasarlo a PDF queda una página sin texto).
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x08, 0x08, 0x02, 0x00, 0x00, 0x00, 0x4b,
+        0x6d, 0x29, 0xdc, 0x00, 0x00, 0x00, 0x0f, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8,
+        0x8f, 0x03, 0x30, 0x0c, 0x2d, 0x09, 0x00, 0xba, 0x1e, 0xbf, 0x41, 0x30, 0x93, 0x0a, 0xfc,
+        0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    #[test]
+    fn un_pdf_escaneado_falla_con_explicacion_y_el_estado_se_reinicia_al_cambiar_de_formato() {
+        let d = tmp("escaneo");
+        fs::write(d.join("hoja.png"), PNG).unwrap();
+        let mut m = Model::new(onwc_engine::registry());
+        m.add([d.join("hoja.png")]);
+        m.set_target(&[0], Format::Pdf);
+        m.start(&[0]);
+        wait(&mut m);
+        assert!(done(&m, 0), "{:?}", m.items[0].status);
+        // El PDF resultante no tiene texto: parece un escaneo.
+        m.add([d.join("hoja.pdf")]);
+        assert_eq!(m.items.len(), 2);
+        m.set_target(&[1], Format::Txt);
+        m.start(&[1]);
+        wait(&mut m);
+        let Status::Failed(f) = m.items[1].status.clone() else {
+            panic!("{:?}", m.items[1].status)
+        };
+        assert!(f.message.contains("escaneo"), "{f:?}");
+        assert!(f
+            .hint
+            .as_deref()
+            .is_some_and(|h| h.contains("OCR") && h.contains("otro formato")));
+        assert_eq!(m.items[1].tries, 1);
+        assert_eq!(m.summary(), "1 con error");
+        // Mismo formato otra vez: sigue fallando y se cuenta el intento.
+        m.start(&[1]);
+        wait(&mut m);
+        assert_eq!(m.items[1].tries, 2);
+        assert!(matches!(m.items[1].status, Status::Failed(_)));
+        // Con otro formato, el error anterior deja de mostrarse: nuevo intento desde cero.
+        assert_eq!(m.set_target(&[1], Format::Docx), 1);
+        assert_eq!(m.items[1].status, Status::Pending);
+        assert_eq!(m.items[1].tries, 0);
+        assert_eq!(m.summary(), "", "el resumen de la tanda vieja ya no vale");
+        // Volver a elegir el mismo formato no borra nada.
+        m.start(&[1]);
+        wait(&mut m);
+        assert!(matches!(m.items[1].status, Status::Failed(_)));
+        m.set_target(&[1], Format::Docx);
+        assert!(
+            matches!(m.items[1].status, Status::Failed(_)),
+            "mismo formato: se conserva"
+        );
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn el_hilo_avisa_a_la_interfaz_en_cada_cambio_y_al_terminar() {
+        use std::sync::atomic::AtomicUsize;
+        let d = tmp("aviso");
+        fs::write(d.join("a.md"), "# a\n").unwrap();
+        fs::write(d.join("b.md"), "# b\n").unwrap();
+        let mut m = Model::new(onwc_engine::registry());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = Arc::clone(&calls);
+        m.set_waker(move || {
+            c.fetch_add(1, Ordering::SeqCst);
+        });
+        m.add([d.join("a.md"), d.join("b.md")]);
+        m.start(&m.all_indices());
+        // Recién lanzado, todo está en cola o en marcha.
+        assert!(m.items.iter().all(|i| matches!(
+            i.status,
+            Status::Queued | Status::Running | Status::Done { .. }
+        )));
+        assert_eq!(m.progress().unwrap().total, 2);
+        wait(&mut m);
+        // Dos mensajes por archivo (en marcha y resultado) y uno final al cerrar.
+        assert!(
+            calls.load(Ordering::SeqCst) >= 5,
+            "{}",
+            calls.load(Ordering::SeqCst)
+        );
+        let p = m.progress().unwrap();
+        assert_eq!(
+            (p.total, p.finished, p.ok + p.warned, p.failed),
+            (2, 2, 2, 0)
+        );
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn el_resumen_es_de_la_ultima_tanda_y_se_puede_ocultar() {
+        let d = tmp("resumen");
+        let mut m = three(&d);
+        assert_eq!(m.summary(), "", "sin tandas no hay resumen");
+        m.set_target(&[0], Format::Docx);
+        m.start(&[0]);
+        wait(&mut m);
+        assert_eq!(m.summary(), "1 convertido(s)");
+        // Una tanda nueva con otro archivo no arrastra el resultado de la anterior.
+        m.set_target(&[1], Format::Pdf);
+        m.start(&[1]);
+        wait(&mut m);
+        assert_eq!(m.summary(), "1 convertido(s)");
+        assert_eq!(m.progress().unwrap().total, 1);
+        m.dismiss_summary();
+        assert_eq!(m.summary(), "");
+        assert!(m.progress().is_none());
+        // El estado de cada archivo se conserva aunque se oculte el resumen.
+        assert!(done(&m, 0) && done(&m, 1));
+        // Quitar archivos de la lista invalida la tanda (los índices cambian).
+        m.start(&[0, 1]);
+        wait(&mut m);
+        m.remove_many(&[0]);
+        assert!(m.progress().is_none());
         fs::remove_dir_all(d).unwrap();
     }
 }

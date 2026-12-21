@@ -82,6 +82,14 @@ solo una parte de la lista y cada uno a un formato distinto:
   formato, abrir, **abrir la carpeta del original o del resultado** (el explorador deja el archivo seleccionado),
   copiar, cortar, pegar, copiar la ruta, renombrar, propiedades, quitar de la lista y eliminar del disco
   (con confirmación; es definitivo).
+- Cada archivo muestra lo que pasó con su último intento, con el formato al que se intentó: «En cola», «Convirtiendo
+  a DOCX…» (con indicador giratorio), «Convertido a DOCX: archivo.docx», avisos de pérdida en ámbar o «No se pudo
+  convertir a DOCX: …» en rojo, con una sugerencia cuando se sabe (un PDF escaneado, o un archivo que ya existe).
+  La fila lleva una franja de color y el intento se numera si se repite. Al cambiar el formato de un archivo, su
+  resultado anterior se borra: el nuevo intento empieza limpio. Abajo hay una barra de avance durante la tanda y,
+  al terminar, un resumen con el color del resultado; el título de la ventana también lo refleja.
+- Un PDF escaneado (sin texto) falla con cualquier formato de salida, y la interfaz lo explica: hace falta OCR, que
+  aún no existe.
 - Copiar deja los archivos en el portapapeles del sistema para pegarlos en el explorador. Cortar los saca de la
   lista y los deja en el portapapeles, pero no mueve ni borra nada del disco. Renombrar nunca pisa un archivo
   existente.

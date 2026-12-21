@@ -232,9 +232,7 @@ fn write_atomic(
     let same_as = if input == "-" { None } else { Some(in_path) };
     onwc_engine::write_atomic(route, reader, dest, same_as, opts, job.force).map_err(
         |e| match e {
-            Error::Invalid(m) if m.ends_with("ya existe") => {
-                Error::Invalid(format!("{m} (use --force)"))
-            }
+            e @ Error::Exists(_) => Error::Invalid(format!("{e} (use --force)")),
             e => e,
         },
     )?;

@@ -4,7 +4,7 @@ mod model;
 
 use eframe::egui::{self, Key, Modifiers};
 use files::Clip;
-use model::{file_name, Model, Status, ENCODINGS};
+use model::{file_name, Item, Model, Status, ENCODINGS};
 use onwc_core::{text::LineEnding, Format};
 use std::{
     path::{Path, PathBuf},
@@ -60,18 +60,25 @@ struct App {
     dialog: Option<Dialog>,
     notice: String,
     show_options: bool,
+    /// Último título puesto a la ventana (solo se cambia cuando varía).
+    title: String,
 }
 
 impl App {
-    fn new(files: Vec<PathBuf>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, files: Vec<PathBuf>) -> Self {
         let mut m = Model::new(onwc_engine::registry());
         m.add(files);
+        // El hilo de conversión despierta la ventana cada vez que algo cambia: así el resultado
+        // se ve al instante, sin esperar a que el usuario mueva el ratón.
+        let ctx = cc.egui_ctx.clone();
+        m.set_waker(move || ctx.request_repaint());
         Self {
             m,
             clip: Clip::new(),
             dialog: None,
             notice: String::new(),
             show_options: false,
+            title: String::new(),
         }
     }
 
@@ -171,8 +178,12 @@ impl App {
 
     fn apply(&mut self, a: Action) {
         match a {
-            Action::Convert(idx) => self.m.start(&idx),
+            Action::Convert(idx) => {
+                self.notice.clear();
+                self.m.start(&idx);
+            }
             Action::ConvertTo(idx, f) => {
+                self.notice.clear();
                 self.m.set_target(&idx, f);
                 self.m.start(&idx);
             }
@@ -594,18 +605,20 @@ impl App {
     fn row(&self, ui: &mut egui::Ui, i: usize, ev: &mut Events) {
         let it = &self.m.items[i];
         let busy = self.m.is_running();
+        let tint = row_tint(&it.status);
         let fill = if it.selected {
             ui.visuals().selection.bg_fill.gamma_multiply(0.35)
         } else {
-            egui::Color32::TRANSPARENT
+            tint.map_or(egui::Color32::TRANSPARENT, |c| c.gamma_multiply(0.14))
         };
         let mut menu_targets: Vec<egui::Response> = Vec::new();
-        egui::Frame::new()
+        let framed = egui::Frame::new()
             .fill(fill)
             .corner_radius(3)
             .inner_margin(egui::Margin::symmetric(4, 3))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 1.0;
                 ui.horizontal(|ui| {
                     let mut checked = it.selected;
                     if ui.checkbox(&mut checked, "").changed() {
@@ -648,31 +661,52 @@ impl App {
                         });
                     });
                 });
-                let (text, color) = status_text(&it.status);
-                if !text.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.add_space(26.0);
-                        let r = ui.add(
-                            egui::Label::new(egui::RichText::new(text).color(color).small())
-                                .truncate()
-                                .sense(egui::Sense::click()),
-                        );
-                        let r = if let Status::Done { warnings, .. } = &it.status {
-                            if warnings.is_empty() {
-                                r
-                            } else {
-                                r.on_hover_text(warnings.join("\n"))
-                            }
-                        } else {
-                            r
-                        };
+                if let Some(v) = status_view(it) {
+                    let click_row = |r: &egui::Response, ui: &egui::Ui, ev: &mut Events| {
                         if r.clicked() {
                             ev.click = Some((i, ui.input(|i| i.modifiers)));
                         }
+                    };
+                    ui.horizontal(|ui| {
+                        ui.add_space(26.0);
+                        if v.spinner {
+                            ui.add(egui::Spinner::new().size(12.0));
+                        }
+                        let r = ui.add(
+                            egui::Label::new(egui::RichText::new(&v.text).color(v.color).small())
+                                .wrap()
+                                .sense(egui::Sense::click()),
+                        );
+                        click_row(&r, ui, ev);
                         menu_targets.push(r);
                     });
+                    for d in &v.details {
+                        ui.horizontal(|ui| {
+                            ui.add_space(26.0);
+                            let r = ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(d)
+                                        .color(v.color.gamma_multiply(0.85))
+                                        .small(),
+                                )
+                                .wrap()
+                                .sense(egui::Sense::click()),
+                            );
+                            click_row(&r, ui, ev);
+                            menu_targets.push(r);
+                        });
+                    }
                 }
             });
+        // Franja de color a la izquierda: se ve el resultado de un vistazo, también con la fila marcada.
+        if let Some(c) = tint {
+            let r = framed.response.rect;
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(r.min, egui::pos2(r.min.x + 3.0, r.max.y)),
+                1.5,
+                c,
+            );
+        }
         for r in menu_targets {
             // El clic derecho sobre un archivo que no está seleccionado lo selecciona primero.
             if r.secondary_clicked() && !it.selected {
@@ -707,20 +741,77 @@ fn format_size(n: u64) -> String {
     }
 }
 
-fn status_text(s: &Status) -> (String, egui::Color32) {
+const GREEN: egui::Color32 = egui::Color32::from_rgb(40, 140, 60);
+const AMBER: egui::Color32 = egui::Color32::from_rgb(190, 125, 0);
+const RED: egui::Color32 = egui::Color32::from_rgb(200, 55, 55);
+const BLUE: egui::Color32 = egui::Color32::from_rgb(70, 130, 210);
+
+/// Lo que se dice de un archivo según lo último que pasó con él.
+struct StatusView {
+    color: egui::Color32,
+    /// Línea principal.
+    text: String,
+    /// Líneas de detalle (avisos o sugerencias), más tenues.
+    details: Vec<String>,
+    spinner: bool,
+}
+
+fn status_view(it: &Item) -> Option<StatusView> {
+    let to = it.target.map_or("?", |t| t.name());
+    let plain = |color, text: String| StatusView {
+        color,
+        text,
+        details: Vec::new(),
+        spinner: false,
+    };
+    Some(match &it.status {
+        Status::Pending => return None,
+        Status::Queued => plain(egui::Color32::GRAY, "En cola…".into()),
+        Status::Running => StatusView {
+            spinner: true,
+            ..plain(BLUE, format!("Convirtiendo a {to}…"))
+        },
+        Status::Done { output, warnings } if warnings.is_empty() => {
+            plain(GREEN, format!("Convertido a {to}: {}", file_name(output)))
+        }
+        Status::Done { output, warnings } => StatusView {
+            details: warnings
+                .iter()
+                .take(3)
+                // La fuente por defecto no tiene la flecha: se dice con una palabra.
+                .map(|w| w.replace(" → ", " a "))
+                .collect(),
+            ..plain(
+                AMBER,
+                format!("Convertido a {to} con avisos: {}", file_name(output)),
+            )
+        },
+        Status::Cancelled => plain(egui::Color32::GRAY, "Cancelado".into()),
+        Status::Failed(f) => {
+            let intento = if it.tries > 1 {
+                format!(" (intento {})", it.tries)
+            } else {
+                String::new()
+            };
+            StatusView {
+                details: f.hint.iter().cloned().collect(),
+                ..plain(
+                    RED,
+                    format!("No se pudo convertir a {to}{intento}: {}", f.message),
+                )
+            }
+        }
+    })
+}
+
+/// Color de la franja lateral y del fondo suave de una fila.
+fn row_tint(s: &Status) -> Option<egui::Color32> {
     match s {
-        Status::Pending => ("".into(), egui::Color32::GRAY),
-        Status::Running => ("convirtiendo…".into(), egui::Color32::GRAY),
-        Status::Done { output, warnings } if warnings.is_empty() => (
-            format!("Listo: {}", file_name(output)),
-            egui::Color32::from_rgb(40, 140, 60),
-        ),
-        Status::Done { output, .. } => (
-            format!("Listo: {} (con avisos)", file_name(output)),
-            egui::Color32::from_rgb(180, 120, 0),
-        ),
-        Status::Cancelled => ("cancelado".into(), egui::Color32::GRAY),
-        Status::Failed(e) => (format!("Error: {e}"), egui::Color32::from_rgb(190, 50, 50)),
+        Status::Done { warnings, .. } if warnings.is_empty() => Some(GREEN),
+        Status::Done { .. } => Some(AMBER),
+        Status::Failed(_) => Some(RED),
+        Status::Running => Some(BLUE),
+        _ => None,
     }
 }
 
@@ -878,9 +969,64 @@ impl eframe::App for App {
                     format!("{unknown} archivo(s) de formato desconocido: se omiten al convertir."),
                 );
             }
-            let summary = self.m.summary();
-            if !summary.is_empty() {
-                ui.label(summary);
+            if let Some(p) = self.m.progress() {
+                if busy {
+                    let frac = p.finished as f32 / p.total.max(1) as f32;
+                    let actual = (p.finished + 1).min(p.total);
+                    ui.add(
+                        egui::ProgressBar::new(frac)
+                            .animate(true)
+                            .text(format!("Convirtiendo {actual} de {}…", p.total)),
+                    );
+                } else if p.finished > 0 {
+                    // Resultado de la última tanda, con el color de lo que pasó.
+                    let (color, titulo) = if p.failed == 0 && p.cancelled == 0 && p.warned == 0 {
+                        (GREEN, "Listo")
+                    } else if p.ok + p.warned == 0 && p.failed > 0 {
+                        (RED, "No se pudo convertir")
+                    } else if p.failed > 0 {
+                        (RED, "Terminó con errores")
+                    } else if p.cancelled > 0 {
+                        (egui::Color32::GRAY, "Cancelado")
+                    } else {
+                        (AMBER, "Listo, con avisos")
+                    };
+                    let mut dismiss = false;
+                    egui::Frame::new()
+                        .fill(color.gamma_multiply(0.16))
+                        .stroke(egui::Stroke::new(1.0, color))
+                        .corner_radius(4)
+                        .inner_margin(egui::Margin::symmetric(8, 5))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!("{titulo}: {}", self.m.summary()))
+                                        .color(color)
+                                        .strong(),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        dismiss = ui
+                                            .small_button("Ocultar")
+                                            .on_hover_text("Oculta este resumen; el estado de cada archivo se conserva")
+                                            .clicked();
+                                    },
+                                );
+                            });
+                            if p.failed > 0 {
+                                ui.label(
+                                    egui::RichText::new("El detalle de cada error está en rojo bajo el archivo.")
+                                        .small()
+                                        .weak(),
+                                );
+                            }
+                        });
+                    if dismiss {
+                        self.m.dismiss_summary();
+                    }
+                }
             }
             if !self.notice.is_empty() {
                 ui.label(egui::RichText::new(&self.notice).weak());
@@ -972,6 +1118,23 @@ impl eframe::App for App {
             || ev.row_target.is_some()
             || ev.sel_target.is_some()
             || ev.select_all.is_some();
+        // Título de la ventana (también se ve en la barra de tareas): resume el estado.
+        let title = match self.m.progress() {
+            Some(p) if busy => format!(
+                "OwnConv — convirtiendo {} de {}",
+                (p.finished + 1).min(p.total),
+                p.total
+            ),
+            Some(p) if p.failed > 0 => format!("OwnConv — {} con error", p.failed),
+            Some(p) if p.finished > 0 && p.cancelled == 0 => {
+                format!("OwnConv — {} convertido(s)", p.ok + p.warned)
+            }
+            _ => "OwnConv".to_string(),
+        };
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
         let notice_before = self.notice.clone();
         if let Some(a) = ev.action {
             self.apply(a);
@@ -1002,6 +1165,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "OwnConv",
         options,
-        Box::new(|_cc| Ok(Box::new(App::new(files)))),
+        Box::new(|cc| Ok(Box::new(App::new(cc, files)))),
     )
 }

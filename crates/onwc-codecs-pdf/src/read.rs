@@ -256,7 +256,7 @@ pub fn analyse(bytes: &[u8]) -> Result<Analysis> {
         .iter()
         .all(|(_, g)| g.iter().all(|g| g.text.trim().is_empty()))
     {
-        return Err(Error::Invalid("el PDF no contiene texto seleccionable (parece un escaneo); hace falta OCR, que aún no está disponible".into()));
+        return Err(Error::NeedsOcr);
     }
     let mut lines = build_lines(&c.pages);
     // Fuera números de página, y encabezados o pies que se repiten.
@@ -555,7 +555,10 @@ mod tests {
             &crate::writer::Meta { title: "x".into() },
         );
         let e = analyse(&pdf).err().expect("debe fallar");
-        assert!(e.to_string().contains("OCR"), "{e}");
+        assert!(
+            matches!(e, Error::NeedsOcr) && e.to_string().contains("OCR"),
+            "{e}"
+        );
     }
 
     #[test]

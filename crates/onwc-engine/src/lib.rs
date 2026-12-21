@@ -121,7 +121,7 @@ pub fn write_atomic(
         }
     }
     if dest.exists() && !overwrite {
-        return Err(Error::Invalid(format!("{}: ya existe", dest.display())));
+        return Err(Error::Exists(dest.to_path_buf()));
     }
     if let Some(dir) = dest.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(dir)?;
@@ -255,7 +255,7 @@ mod tests {
         };
         let o = convert_file(&reg, &req).unwrap();
         assert_eq!(fs::read_to_string(&o.output).unwrap(), "x\ty\n1\t2\n");
-        assert!(convert_file(&reg, &req).is_err()); // ya existe
+        assert!(matches!(convert_file(&reg, &req), Err(Error::Exists(_)))); // ya existe
         let same = Request {
             to: Format::Csv,
             output: Some(d.join("a.csv")),

@@ -1,5 +1,5 @@
 use crate::{format::Format, text::TextError};
-use std::{fmt, io};
+use std::{fmt, io, path::PathBuf};
 
 #[derive(Debug)]
 pub enum Error {
@@ -12,6 +12,10 @@ pub enum Error {
     },
     /// Entrada que no cumple el formato esperado, con explicación para el usuario.
     Invalid(String),
+    /// PDF sin texto seleccionable (un escaneo): ningún formato de salida puede funcionar sin OCR.
+    NeedsOcr,
+    /// El archivo de salida ya existe y no se pidió reemplazarlo.
+    Exists(PathBuf),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -26,6 +30,11 @@ impl fmt::Display for Error {
                 write!(f, "no hay una conversión disponible de {from} a {to}")
             }
             Self::Invalid(m) => write!(f, "{m}"),
+            Self::NeedsOcr => write!(
+                f,
+                "el PDF no contiene texto seleccionable (parece un escaneo); hace falta OCR, que aún no está disponible"
+            ),
+            Self::Exists(p) => write!(f, "{}: ya existe", p.display()),
         }
     }
 }
