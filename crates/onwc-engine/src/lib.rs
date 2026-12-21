@@ -41,8 +41,12 @@ pub fn sniff(path: &Path) -> Option<Format> {
     let by_ext = Format::from_path(path);
     let found = match h {
         [b'%', b'P', b'D', b'F', ..] => Some(Format::Pdf),
-        [b'P', b'K', 3, 4, ..] | [b'P', b'K', 5, 6, ..] => onwc_codecs_office::sniff::zip_format(&f),
-        [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, ..] => onwc_codecs_office::sniff::ole_format(&f),
+        [b'P', b'K', 3, 4, ..] | [b'P', b'K', 5, 6, ..] => {
+            onwc_codecs_office::sniff::zip_format(&f)
+        }
+        [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, ..] => {
+            onwc_codecs_office::sniff::ole_format(&f)
+        }
         [b'{', b'\\', b'r', b't', b'f', ..] => Some(Format::Rtf),
         [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'A', b'V', b'E', ..] => Some(Format::Wav),
         [b'F', b'O', b'R', b'M', _, _, _, _, b'A', b'I', b'F', ..] => Some(Format::Aiff),
@@ -164,15 +168,12 @@ pub struct Outcome {
 
 /// Convierte un archivo del disco.
 pub fn convert_file(reg: &Registry, req: &Request) -> Result<Outcome> {
-    let from = req
-        .from
-        .or_else(|| detect(&req.input))
-        .ok_or_else(|| {
-            Error::Invalid(format!(
-                "{}: formato de origen desconocido",
-                req.input.display()
-            ))
-        })?;
+    let from = req.from.or_else(|| detect(&req.input)).ok_or_else(|| {
+        Error::Invalid(format!(
+            "{}: formato de origen desconocido",
+            req.input.display()
+        ))
+    })?;
     let route = reg.route(from, req.to)?;
     let dest = req
         .output

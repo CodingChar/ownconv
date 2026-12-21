@@ -175,3 +175,41 @@ fn subtitulos_srt_a_vtt_con_codificacion() {
     let v = fs::read_to_string(d.join("s.vtt")).unwrap();
     assert!(v.starts_with("WEBVTT\n") && v.contains("Año nuevo"), "{v}");
 }
+
+#[test]
+fn salida_json_para_scripts_y_codigos_de_salida() {
+    let d = tmpdir("json-out");
+    fs::write(d.join("a.csv"), "x,y\n1,2\n").unwrap();
+    let out = onwc()
+        .args(["convert", "--json", "--to", "json"])
+        .arg(d.join("a.csv"))
+        .arg(d.join("falta.csv"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "algún fallo → código 1");
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    let ok = lines.iter().find(|l| l["status"] == "ok").unwrap();
+    assert!(ok["output"].as_str().unwrap().ends_with("a.json") && ok["warnings"].is_array());
+    let err = lines.iter().find(|l| l["status"] == "error").unwrap();
+    assert!(err["input"].as_str().unwrap().ends_with("falta.csv") && err["error"].is_string());
+    assert!(
+        out.stderr.is_empty(),
+        "con --json no hay mensajes en stderr"
+    );
+    // Uso incorrecto → código 2.
+    let bad = onwc().args(["convert"]).output().unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    assert_eq!(
+        onwc()
+            .args(["convert", "--json", "-o", "-", "--to", "json"])
+            .arg(d.join("a.csv"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(1)
+    );
+}

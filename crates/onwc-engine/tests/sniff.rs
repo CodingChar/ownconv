@@ -14,7 +14,14 @@ fn make(d: &std::path::Path, src: &str, content: &str, to: Format) -> PathBuf {
     fs::write(d.join(src), content).unwrap();
     let o = convert_file(
         &reg,
-        &Request { input: d.join(src), from: None, to, output: None, opts: Options::default(), overwrite: true },
+        &Request {
+            input: d.join(src),
+            from: None,
+            to,
+            output: None,
+            opts: Options::default(),
+            overwrite: true,
+        },
     )
     .unwrap();
     o.output
@@ -42,7 +49,10 @@ fn detecta_por_contenido_aunque_la_extension_mienta() {
         assert_eq!(detect(&mentira), Some(to), "{to} con extensión .txt");
     }
     // Un DOC antiguo real (fixture de LibreOffice) y un DOCX con extensión .doc.
-    let doc = concat!(env!("CARGO_MANIFEST_DIR"), "/../onwc-codecs-office/tests/fixtures/muestra.doc");
+    let doc = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../onwc-codecs-office/tests/fixtures/muestra.doc"
+    );
     assert_eq!(detect(std::path::Path::new(doc)), Some(Format::Doc));
     let docx = make(&d, "g.md", "# x\n", Format::Docx);
     fs::copy(&docx, d.join("falso.doc")).unwrap();
@@ -64,7 +74,14 @@ fn convierte_un_archivo_con_extension_equivocada() {
     fs::copy(&docx, &falso).unwrap();
     let o = convert_file(
         &registry(),
-        &Request { input: falso, from: None, to: Format::Txt, output: None, opts: Options::default(), overwrite: true },
+        &Request {
+            input: falso,
+            from: None,
+            to: Format::Txt,
+            output: None,
+            opts: Options::default(),
+            overwrite: true,
+        },
     )
     .unwrap();
     let t = fs::read_to_string(o.output).unwrap();

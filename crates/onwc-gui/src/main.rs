@@ -52,6 +52,7 @@ fn status_text(s: &Status) -> (String, egui::Color32) {
             format!("✔ {} (con avisos)", file_name(output)),
             egui::Color32::from_rgb(180, 120, 0),
         ),
+        Status::Cancelled => ("cancelado".into(), egui::Color32::GRAY),
         Status::Failed(e) => (format!("✘ {e}"), egui::Color32::from_rgb(190, 50, 50)),
     }
 }

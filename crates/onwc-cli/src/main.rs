@@ -62,6 +62,9 @@ enum Cmd {
         /// No muestra avisos ni progreso.
         #[arg(short, long)]
         quiet: bool,
+        /// Un objeto JSON por archivo en la salida estándar (para scripts); sustituye los mensajes de texto.
+        #[arg(long)]
+        json: bool,
     },
     /// Lista los formatos conocidos.
     Formats,
@@ -88,6 +91,9 @@ struct Job<'a> {
     all_sheets: bool,
     force: bool,
     quiet: bool,
+    json: bool,
+    /// Avisos de cada entrada, para la salida JSON.
+    warnings: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
 }
 
 fn out_path(job: &Job, input: &Path, to: Format) -> Result<PathBuf, Error> {
@@ -131,9 +137,19 @@ fn convert_one(job: &Job, input: &str) -> Result<(), Error> {
         })
         .ok_or_else(|| Error::Invalid("indique el formato de destino con --to".into()))?;
     let route = job.reg.route(from, to)?;
+    let warnings: Vec<String> = route
+        .warnings()
+        .into_iter()
+        .map(|(a, b, m)| format!("{a} → {b}: {m}"))
+        .collect();
     if !job.quiet && !job.all_sheets {
         for (a, b, msg) in route.warnings() {
             eprintln!("aviso ({input}, {a} → {b}): {msg}");
+        }
+    }
+    if job.json {
+        if let Ok(mut w) = job.warnings.lock() {
+            w.insert(input.to_string(), warnings);
         }
     }
     let mut reader: Box<dyn BufRead> = if stdin {
@@ -222,7 +238,18 @@ fn write_atomic(
             e => e,
         },
     )?;
-    if !job.quiet {
+    if job.json {
+        let warnings = job
+            .warnings
+            .lock()
+            .ok()
+            .and_then(|w| w.get(input).cloned())
+            .unwrap_or_default();
+        println!(
+            "{}",
+            serde_json::json!({"input": input, "output": dest.display().to_string(), "status": "ok", "warnings": warnings})
+        );
+    } else if !job.quiet {
         eprintln!("{input} → {}", dest.display());
     }
     Ok(())
@@ -281,9 +308,15 @@ fn run(cli: Cli) -> Result<bool, Error> {
             force,
             jobs,
             quiet,
+            json,
         } => {
             let reg = registry();
             let many = inputs.len() > 1;
+            if json && output.as_deref().is_some_and(|o| o == Path::new("-")) {
+                return Err(Error::Invalid(
+                    "--json no se puede combinar con «-o -»".into(),
+                ));
+            }
             if many && output.as_deref().is_some_and(|o| o == Path::new("-")) {
                 return Err(Error::Invalid(
                     "«-o -» solo admite un archivo de entrada".into(),
@@ -306,7 +339,9 @@ fn run(cli: Cli) -> Result<bool, Error> {
                 many,
                 all_sheets,
                 force,
-                quiet,
+                quiet: quiet || json,
+                json,
+                warnings: Default::default(),
             };
             let workers = jobs
                 .unwrap_or_else(|| {
@@ -323,7 +358,11 @@ fn run(cli: Cli) -> Result<bool, Error> {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(input) = inputs.get(i) else { break };
                         if let Err(e) = convert_one(&job, input) {
-                            eprintln!("onwc: {input}: {e}");
+                            if job.json {
+                                println!("{}", serde_json::json!({"input": input, "status": "error", "error": e.to_string()}));
+                            } else {
+                                eprintln!("onwc: {input}: {e}");
+                            }
                             failures.fetch_add(1, Ordering::Relaxed);
                         }
                     });

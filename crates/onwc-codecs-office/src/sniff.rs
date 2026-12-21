@@ -15,7 +15,11 @@ pub fn zip_format<R: Read + Seek>(r: R) -> Option<Format> {
         return Some(Format::Pptx);
     }
     let mut mime = String::new();
-    z.by_name("mimetype").ok()?.take(100).read_to_string(&mut mime).ok()?;
+    z.by_name("mimetype")
+        .ok()?
+        .take(100)
+        .read_to_string(&mut mime)
+        .ok()?;
     match mime.trim() {
         "application/vnd.oasis.opendocument.text" => Some(Format::Odt),
         "application/vnd.oasis.opendocument.spreadsheet" => Some(Format::Ods),

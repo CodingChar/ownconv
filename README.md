@@ -50,6 +50,10 @@ Opus y WMA tampoco se pueden leer). Quedan en la hoja de ruta; las conversiones 
     onwc shell uninstall
     onwc-gui archivo.docx                       # interfaz gráfica, con archivos precargados
 
+El formato de origen se detecta por el contenido (firmas y estructura interna) y, si no se reconoce, por la extensión:
+un `.doc` que en realidad es DOCX se convierte bien. `--json` imprime un objeto por archivo para scripts.
+Códigos de salida: 0 todo bien, 1 algún archivo falló, 2 uso incorrecto.
+
 No sobrescribe archivos existentes salvo con `--force`; escribe en un temporal y
 renombra al terminar. Los avisos de pérdida salen por stderr (`-q` los oculta).
 

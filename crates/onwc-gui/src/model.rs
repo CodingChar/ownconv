@@ -5,6 +5,7 @@ use onwc_engine::{convert_file, targets, Request};
 use std::{
     path::{Path, PathBuf},
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{channel, Receiver},
         Arc,
     },
@@ -20,6 +21,7 @@ pub enum Status {
         warnings: Vec<String>,
     },
     Failed(String),
+    Cancelled,
 }
 
 #[derive(Debug, Clone)]
@@ -39,6 +41,7 @@ pub struct Model {
     pub to_encoding: String,
     pub eol: Option<LineEnding>,
     rx: Option<Receiver<(usize, Status)>>,
+    cancel: Arc<AtomicBool>,
 }
 
 pub const ENCODINGS: &[&str] = &[
@@ -62,6 +65,7 @@ impl Model {
             to_encoding: "utf-8".into(),
             eol: None,
             rx: None,
+            cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -156,9 +160,15 @@ impl Model {
             it.status = Status::Pending;
         }
         let out_dir = self.out_dir.clone();
+        self.cancel.store(false, Ordering::Relaxed);
+        let cancel = Arc::clone(&self.cancel);
         self.rx = Some(rx);
         thread::spawn(move || {
             for (i, input, from) in jobs {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = tx.send((i, Status::Cancelled));
+                    continue;
+                }
                 let _ = tx.send((i, Status::Running));
                 let output = out_dir.as_ref().map(|d| {
                     d.join(
@@ -187,6 +197,11 @@ impl Model {
                 }
             }
         });
+    }
+
+    /// Pide detener el lote: el archivo en curso termina y los demás quedan cancelados.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
     }
 
     /// Recoge el avance pendiente. Devuelve `true` si hubo cambios.
@@ -223,8 +238,21 @@ impl Model {
             .iter()
             .filter(|i| matches!(i.status, Status::Failed(_)))
             .count();
+        let cancelled = self
+            .items
+            .iter()
+            .filter(|i| i.status == Status::Cancelled)
+            .count();
+        let extra = if cancelled > 0 {
+            format!(", {cancelled} cancelado(s)")
+        } else {
+            String::new()
+        };
         match (done, failed) {
+            (0, 0) if cancelled > 0 => format!("{cancelled} cancelado(s)"),
             (0, 0) => String::new(),
+            (d, 0) if cancelled > 0 => format!("{d} convertido(s){extra}"),
+            (d, f) if cancelled > 0 => format!("{d} convertido(s), {f} con error{extra}"),
             (d, 0) => format!("{d} convertido(s)"),
             (d, f) => format!("{d} convertido(s), {f} con error"),
         }
@@ -303,6 +331,48 @@ mod tests {
         assert!(m.common_targets().is_empty() && m.unknown_files() == 1 && m.target.is_none());
         m.remove(2);
         assert!(m.target.is_some());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn cancelar_detiene_el_lote() {
+        let d = tmp("cancelar");
+        for i in 0..40 {
+            fs::write(
+                d.join(format!("f{i}.md")),
+                "# Hola\n\ntexto de prueba\n".repeat(200),
+            )
+            .unwrap();
+        }
+        let mut m = Model::new(onwc_engine::registry());
+        m.add((0..40).map(|i| d.join(format!("f{i}.md"))));
+        m.target = Some(Format::Pdf);
+        m.start();
+        m.cancel();
+        wait(&mut m);
+        let cancelled = m
+            .items
+            .iter()
+            .filter(|i| i.status == Status::Cancelled)
+            .count();
+        let done = m
+            .items
+            .iter()
+            .filter(|i| matches!(i.status, Status::Done { .. }))
+            .count();
+        assert!(
+            cancelled > 0 && cancelled + done == 40,
+            "canceladas {cancelled}, hechas {done}"
+        );
+        assert!(m.summary().contains("cancelado"));
+        // Se puede volver a lanzar: reinicia la bandera.
+        m.overwrite = true;
+        m.start();
+        wait(&mut m);
+        assert!(m
+            .items
+            .iter()
+            .all(|i| matches!(i.status, Status::Done { .. })));
         fs::remove_dir_all(d).unwrap();
     }
 

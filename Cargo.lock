@@ -2104,6 +2104,7 @@ dependencies = [
  "onwc-codecs-office",
  "onwc-core",
  "onwc-engine",
+ "serde_json",
 ]
 
 [[package]]
