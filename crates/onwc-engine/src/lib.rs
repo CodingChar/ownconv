@@ -31,10 +31,17 @@ pub fn targets(reg: &Registry, from: Format) -> Vec<Format> {
 /// Archivo de salida por defecto: junto al original, con la extensión del destino.
 /// Si coincidiera con la entrada (mismo formato), se añade «-convertido».
 pub fn default_output(input: &Path, to: Format) -> PathBuf {
-    let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("salida");
+    let stem = input
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("salida");
     let ext = to.extensions()[0];
     let same = Format::from_path(input) == Some(to);
-    let name = if same { format!("{stem}-convertido.{ext}") } else { format!("{stem}.{ext}") };
+    let name = if same {
+        format!("{stem}-convertido.{ext}")
+    } else {
+        format!("{stem}.{ext}")
+    };
     input.with_file_name(name)
 }
 
@@ -49,7 +56,10 @@ pub fn write_atomic(
 ) -> Result<()> {
     if let Some(src) = same_as {
         if dest.exists() && fs::canonicalize(dest).ok() == fs::canonicalize(src).ok() {
-            return Err(Error::Invalid(format!("{}: la salida coincide con la entrada", dest.display())));
+            return Err(Error::Invalid(format!(
+                "{}: la salida coincide con la entrada",
+                dest.display()
+            )));
         }
     }
     if dest.exists() && !overwrite {
@@ -60,7 +70,9 @@ pub fn write_atomic(
     }
     let tmp = dest.with_file_name(format!(
         ".{}.onwc-tmp",
-        dest.file_name().and_then(|s| s.to_str()).unwrap_or("salida")
+        dest.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("salida")
     ));
     let result = (|| -> Result<()> {
         let mut out = BufWriter::with_capacity(64 * 1024, File::create(&tmp)?);
@@ -102,13 +114,36 @@ pub fn convert_file(reg: &Registry, req: &Request) -> Result<Outcome> {
     let from = req
         .from
         .or_else(|| Format::from_path(&req.input))
-        .ok_or_else(|| Error::Invalid(format!("{}: formato de origen desconocido", req.input.display())))?;
+        .ok_or_else(|| {
+            Error::Invalid(format!(
+                "{}: formato de origen desconocido",
+                req.input.display()
+            ))
+        })?;
     let route = reg.route(from, req.to)?;
-    let dest = req.output.clone().unwrap_or_else(|| default_output(&req.input, req.to));
-    let mut reader: Box<dyn BufRead> = Box::new(BufReader::with_capacity(64 * 1024, File::open(&req.input)?));
-    write_atomic(&route, &mut *reader, &dest, Some(&req.input), &req.opts, req.overwrite)?;
-    let warnings = route.warnings().into_iter().map(|(a, b, m)| format!("{a} → {b}: {m}")).collect();
-    Ok(Outcome { output: dest, warnings })
+    let dest = req
+        .output
+        .clone()
+        .unwrap_or_else(|| default_output(&req.input, req.to));
+    let mut reader: Box<dyn BufRead> =
+        Box::new(BufReader::with_capacity(64 * 1024, File::open(&req.input)?));
+    write_atomic(
+        &route,
+        &mut *reader,
+        &dest,
+        Some(&req.input),
+        &req.opts,
+        req.overwrite,
+    )?;
+    let warnings = route
+        .warnings()
+        .into_iter()
+        .map(|(a, b, m)| format!("{a} → {b}: {m}"))
+        .collect();
+    Ok(Outcome {
+        output: dest,
+        warnings,
+    })
 }
 
 #[cfg(test)]
@@ -126,8 +161,14 @@ mod tests {
         assert!(!targets(&r, Format::Txt).contains(&Format::Csv));
         // Texto sobre texto: sirve para cambiar codificación.
         assert!(targets(&r, Format::Txt).contains(&Format::Txt));
-        assert_eq!(default_output(Path::new("/a/b.docx"), Format::Pdf), Path::new("/a/b.pdf"));
-        assert_eq!(default_output(Path::new("/a/b.txt"), Format::Txt), Path::new("/a/b-convertido.txt"));
+        assert_eq!(
+            default_output(Path::new("/a/b.docx"), Format::Pdf),
+            Path::new("/a/b.pdf")
+        );
+        assert_eq!(
+            default_output(Path::new("/a/b.txt"), Format::Txt),
+            Path::new("/a/b-convertido.txt")
+        );
     }
 
     #[test]
@@ -148,8 +189,16 @@ mod tests {
         let o = convert_file(&reg, &req).unwrap();
         assert_eq!(fs::read_to_string(&o.output).unwrap(), "x\ty\n1\t2\n");
         assert!(convert_file(&reg, &req).is_err()); // ya existe
-        let same = Request { to: Format::Csv, output: Some(d.join("a.csv")), overwrite: true, ..req };
-        assert!(convert_file(&reg, &same).unwrap_err().to_string().contains("coincide"));
+        let same = Request {
+            to: Format::Csv,
+            output: Some(d.join("a.csv")),
+            overwrite: true,
+            ..req
+        };
+        assert!(convert_file(&reg, &same)
+            .unwrap_err()
+            .to_string()
+            .contains("coincide"));
         fs::remove_dir_all(d).unwrap();
     }
 }

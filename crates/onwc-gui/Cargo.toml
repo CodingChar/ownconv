@@ -1,0 +1,20 @@
+[package]
+name = "onwc-gui"
+description = "Interfaz gráfica de OwnConv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "onwc-gui"
+path = "src/main.rs"
+
+[dependencies]
+onwc-core = { path = "../onwc-core" }
+onwc-engine = { path = "../onwc-engine" }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+
+[lints]
+workspace = true
