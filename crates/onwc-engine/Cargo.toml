@@ -1,0 +1,16 @@
+[package]
+name = "onwc-engine"
+description = "Motor compartido de OwnConv: registro completo, trabajos de conversión e integración con el sistema"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+onwc-core = { path = "../onwc-core" }
+onwc-codecs-text = { path = "../onwc-codecs-text" }
+onwc-codecs-office = { path = "../onwc-codecs-office" }
+onwc-codecs-pdf = { path = "../onwc-codecs-pdf" }
+
+[lints]
+workspace = true

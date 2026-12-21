@@ -2,7 +2,7 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use onwc_core::{text::LineEnding, Error, Format, Options, Registry};
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{self, BufRead, BufReader, BufWriter, Cursor, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -67,14 +67,15 @@ enum Cmd {
     Formats,
     /// Muestra la ruta de conversión entre dos formatos.
     Routes { from: Format, to: Format },
+    /// Entrada «Extraer con OwnConv…» en el menú contextual del explorador de archivos.
+    Shell {
+        #[command(subcommand)]
+        action: ShellAction,
+    },
 }
 
 fn registry() -> Registry {
-    let mut r = Registry::new();
-    onwc_codecs_text::register_all(&mut r);
-    onwc_codecs_office::register_all(&mut r);
-    onwc_codecs_pdf::register_all(&mut r);
-    r
+    onwc_engine::registry()
 }
 
 struct Job<'a> {
@@ -202,7 +203,7 @@ fn convert_one(job: &Job, input: &str) -> Result<(), Error> {
     write_atomic(job, &route, &mut *reader, &dest, in_path, &job.opts, input)
 }
 
-/// Escribe en un temporal y renombra al terminar; nunca deja medio archivo.
+/// Escribe de forma atómica (ver `onwc_engine::write_atomic`) y avisa del resultado.
 fn write_atomic(
     job: &Job,
     route: &onwc_core::Route,
@@ -212,47 +213,27 @@ fn write_atomic(
     opts: &Options,
     input: &str,
 ) -> Result<(), Error> {
-    if input != "-"
-        && fs::canonicalize(dest).ok() == fs::canonicalize(in_path).ok()
-        && dest.exists()
-    {
-        return Err(Error::Invalid(format!(
-            "{}: la salida coincide con la entrada",
-            dest.display()
-        )));
-    }
-    if dest.exists() && !job.force {
-        return Err(Error::Invalid(format!(
-            "{}: ya existe (use --force)",
-            dest.display()
-        )));
-    }
-    if let Some(dir) = dest.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fs::create_dir_all(dir)?;
-    }
-    let tmp = dest.with_file_name(format!(
-        ".{}.onwc-tmp",
-        dest.file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("salida")
-    ));
-    let result = (|| -> Result<(), Error> {
-        let mut out = BufWriter::with_capacity(64 * 1024, File::create(&tmp)?);
-        onwc_core::pipeline::run(route, reader, &mut out, opts)?;
-        out.flush()?;
-        Ok(())
-    })();
-    match result {
-        Ok(()) => fs::rename(&tmp, dest)?,
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            return Err(e);
-        }
-    }
+    let same_as = if input == "-" { None } else { Some(in_path) };
+    onwc_engine::write_atomic(route, reader, dest, same_as, opts, job.force).map_err(|e| match e {
+        Error::Invalid(m) if m.ends_with("ya existe") => Error::Invalid(format!("{m} (use --force)")),
+        e => e,
+    })?;
     if !job.quiet {
         eprintln!("{input} → {}", dest.display());
     }
     Ok(())
+}
+
+#[derive(Subcommand)]
+enum ShellAction {
+    /// Instala la entrada (por usuario, sin permisos de administrador).
+    Install {
+        /// En Linux, instala para todos los gestores de archivos conocidos y no solo los detectados.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Quita la entrada.
+    Uninstall,
 }
 
 fn run(cli: Cli) -> Result<bool, Error> {
@@ -260,6 +241,16 @@ fn run(cli: Cli) -> Result<bool, Error> {
         Cmd::Formats => {
             for f in Format::ALL {
                 println!("{:<9} {}", f.name(), f.extensions().join(", "));
+            }
+            Ok(true)
+        }
+        Cmd::Shell { action } => {
+            let done = match action {
+                ShellAction::Install { all } => onwc_engine::shell::install(all)?,
+                ShellAction::Uninstall => onwc_engine::shell::uninstall()?,
+            };
+            for d in done {
+                println!("{d}");
             }
             Ok(true)
         }

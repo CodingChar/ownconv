@@ -640,9 +640,8 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "onwc-codecs-office",
- "onwc-codecs-pdf",
- "onwc-codecs-text",
  "onwc-core",
+ "onwc-engine",
 ]
 
 [[package]]
@@ -688,6 +687,16 @@ name = "onwc-core"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+]
+
+[[package]]
+name = "onwc-engine"
+version = "0.1.0"
+dependencies = [
+ "onwc-codecs-office",
+ "onwc-codecs-pdf",
+ "onwc-codecs-text",
+ "onwc-core",
 ]
 
 [[package]]
