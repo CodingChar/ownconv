@@ -210,7 +210,7 @@ fn salida_json_para_scripts_y_codigos_de_salida() {
             .status()
             .unwrap()
             .code(),
-        Some(1)
+        Some(2)
     );
 }
 
@@ -251,5 +251,74 @@ fn opciones_csv_no_alteran_un_formato_intermedio() {
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
         serde_json::json!([{"a":"1","b":"a,b"}])
+    );
+}
+
+#[test]
+fn todas_las_hojas_respetan_opciones_y_rechazan_stdout() {
+    use onwc_codecs_office::sheets::{write_xlsx, Cell, Sheet};
+    let d = tmpdir("todas");
+    let sheets = ["Enero", "Febrero"].map(|name| Sheet {
+        name: name.into(),
+        rows: vec![vec![Cell::Text(name.into()), Cell::Number(1.0)]],
+    });
+    fs::write(d.join("libro.xlsx"), write_xlsx(&sheets).unwrap()).unwrap();
+    let args = ["convert", "libro.xlsx", "--to", "csv", "--all-sheets", "-o"];
+    let out = onwc().current_dir(&d).args(args).arg("-").output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let out = onwc()
+        .current_dir(&d)
+        .args(args)
+        .args([
+            "hojas",
+            "--eol",
+            "crlf",
+            "--opt",
+            "csv.delimiter=;",
+            "--opt",
+            "csv.bom=yes",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out.stderr);
+    for sheet in sheets {
+        let name = sheet.name;
+        assert_eq!(
+            fs::read_to_string(d.join(format!("hojas/libro-{name}.csv"))).unwrap(),
+            format!("\u{feff}{name};1\r\n")
+        );
+    }
+}
+
+#[test]
+fn uso_incorrecto_y_destinos_duplicados_se_rechazan_antes_del_lote() {
+    let d = tmpdir("conflicto");
+    fs::write(d.join("a.txt"), "uno").unwrap();
+    fs::write(d.join("a.md"), "dos").unwrap();
+    for args in [
+        vec!["convert", "a.txt", "--to", "html", "--opt", "x=1"],
+        vec![
+            "convert", "a.txt", "a.md", "--to", "html", "-j", "2", "--force",
+        ],
+    ] {
+        let out = onwc().current_dir(&d).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(!d.join("a.html").exists());
+    }
+    fs::write(d.join(".a-convertido.txt.onwc-tmp"), "previo").unwrap();
+    assert!(onwc()
+        .current_dir(&d)
+        .args(["convert", "a.txt", "--to", "txt"])
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(
+        fs::read_to_string(d.join("a-convertido.txt")).unwrap(),
+        "uno"
+    );
+    assert_eq!(
+        fs::read_to_string(d.join(".a-convertido.txt.onwc-tmp")).unwrap(),
+        "previo"
     );
 }

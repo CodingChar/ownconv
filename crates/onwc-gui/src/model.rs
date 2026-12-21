@@ -121,6 +121,18 @@ impl Failure {
     }
 }
 
+fn job_output(input: &Path, to: Target, dir: Option<&Path>) -> PathBuf {
+    let path = match to {
+        Target::Doc(f) => return onwc_engine::batch::document_output(input, f, dir),
+        Target::Extract => archive_ops::default_extract_dest(input),
+        Target::Archive(ext) => archive_ops::default_pack_output(input, ext),
+    };
+    match dir {
+        Some(d) => d.join(path.file_name().unwrap_or_default()),
+        None => path,
+    }
+}
+
 /// Ejecuta una tarea de la lista y devuelve la ruta del resultado y los avisos.
 #[allow(clippy::too_many_arguments)]
 fn run_job(
@@ -131,14 +143,10 @@ fn run_job(
     to: Target,
     opts: &Options,
     overwrite: bool,
-    out_dir: Option<&Path>,
+    dest: &Path,
     cancel: &Arc<AtomicBool>,
     password: Option<&str>,
 ) -> Result<(PathBuf, Vec<String>), Error> {
-    let in_dir = |p: PathBuf| match out_dir {
-        Some(d) => d.join(p.file_name().unwrap_or_default()),
-        None => p,
-    };
     // La cancelación del lote también detiene a mitad un archivo comprimido grande.
     let progress = onwc_core::archive::Progress {
         cancel: Arc::clone(cancel),
@@ -157,18 +165,11 @@ fn run_job(
     };
     match to {
         Target::Doc(to) => {
-            let output = out_dir.map(|d| {
-                d.join(
-                    onwc_engine::default_output(input, to)
-                        .file_name()
-                        .unwrap_or_default(),
-                )
-            });
             let req = Request {
                 input: input.to_path_buf(),
                 from,
                 to,
-                output,
+                output: Some(dest.to_path_buf()),
                 opts: opts.clone(),
                 overwrite,
             };
@@ -176,12 +177,11 @@ fn run_job(
         }
         Target::Extract => {
             // Para abrir un archivo protegido la contraseña hace falta; si no lo está, se ignora.
-            let dest = in_dir(archive_ops::default_extract_dest(input));
-            let o = archive_ops::extract(areg, input, Some(&dest), overwrite, &settings(true))?;
+            let o = archive_ops::extract(areg, input, Some(dest), overwrite, &settings(true))?;
             Ok((o.dest, o.warnings))
         }
         Target::Archive(ext) => {
-            let out = in_dir(archive_ops::default_pack_output(input, ext));
+            let out = dest;
             let encrypt = matches!(ext, "zip" | "7z");
             if password.is_some() && !encrypt && input.is_dir() {
                 return Err(Error::Invalid(
@@ -192,14 +192,14 @@ fn run_job(
                 archive_ops::pack(
                     areg,
                     &[input.to_path_buf()],
-                    &out,
+                    out,
                     &[],
                     overwrite,
                     &settings(encrypt),
                 )?
             } else {
                 // Convertir entre contenedores no cifra: la contraseña es solo para abrir.
-                archive_ops::repack(areg, input, &out, overwrite, &settings(false))?
+                archive_ops::repack(areg, input, out, overwrite, &settings(false))?
             };
             Ok((o.output, o.warnings))
         }
@@ -644,7 +644,29 @@ impl Model {
                     w();
                 }
             };
-            for (i, input, from, to) in jobs {
+            let plan = (|| -> Result<Vec<PathBuf>, Error> {
+                let mut paths =
+                    onwc_engine::batch::BatchPaths::new(jobs.iter().map(|j| j.1.as_path()))?;
+                jobs.iter()
+                    .map(|(_, input, _, to)| {
+                        let dest = job_output(input, *to, out_dir.as_deref());
+                        paths.reserve(&dest)?;
+                        Ok(dest)
+                    })
+                    .collect()
+            })();
+            let outputs = match plan {
+                Ok(outputs) => outputs,
+                Err(e) => {
+                    for (i, ..) in jobs {
+                        let _ = tx.send((i, Status::Failed(Failure::from_error(&e))));
+                    }
+                    drop(tx);
+                    wake();
+                    return;
+                }
+            };
+            for ((i, input, from, to), dest) in jobs.into_iter().zip(outputs) {
                 if cancel.load(Ordering::Relaxed) {
                     let _ = tx.send((i, Status::Cancelled));
                     wake();
@@ -660,7 +682,7 @@ impl Model {
                     to,
                     &opts,
                     overwrite,
-                    out_dir.as_deref(),
+                    &dest,
                     &cancel,
                     password.as_deref(),
                 ) {
@@ -799,6 +821,25 @@ mod tests {
         let mut m = Model::new(onwc_engine::registry());
         assert_eq!(m.add(["a.md", "b.md", "c.csv"].map(|n| d.join(n))), 3);
         m
+    }
+
+    #[test]
+    fn colision_de_lote_no_publica_ni_con_reemplazo() {
+        let d = tmp("colision");
+        fs::write(d.join("x.md"), "hola").unwrap();
+        fs::write(d.join("x.txt"), "otro").unwrap();
+        let mut m = Model::new(onwc_engine::registry());
+        m.overwrite = true;
+        m.add([d.join("x.md"), d.join("x.txt")]);
+        m.set_target(&[0, 1], Format::Pdf);
+        m.start(&[0, 1]);
+        wait(&mut m);
+        assert!(m
+            .items
+            .iter()
+            .all(|it| matches!(it.status, Status::Failed(_))));
+        assert!(!d.join("x.pdf").exists());
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

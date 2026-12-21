@@ -7,7 +7,7 @@ use onwc_core::{
 };
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, BufWriter, Cursor, IsTerminal, Read, Write},
+    io::{self, BufRead, BufReader, BufWriter, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::atomic::{AtomicUsize, Ordering},
@@ -470,24 +470,28 @@ struct Job<'a> {
     quiet: bool,
     json: bool,
     compress: Option<onwc_engine::Compress>,
+    sheet_paths: std::sync::Mutex<onwc_engine::batch::BatchPaths>,
     /// Avisos de cada entrada, para la salida JSON.
     warnings: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
 }
 
-fn out_path(job: &Job, input: &Path, to: Format) -> Result<PathBuf, Error> {
-    let name = format!(
-        "{}.{}",
-        input
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("salida"),
-        to.extensions()[0]
-    );
-    Ok(match job.output {
-        Some(o) if job.many => o.join(name),
-        Some(o) => o.to_path_buf(),
-        None => input.with_file_name(name),
-    })
+fn compressed_path(path: PathBuf, compress: Option<onwc_engine::Compress>) -> PathBuf {
+    if let Some(c) = compress {
+        let mut name = path.into_os_string();
+        name.push(".");
+        name.push(c.layer.extension());
+        name.into()
+    } else {
+        path
+    }
+}
+
+fn out_path(job: &Job, input: &Path, to: Format) -> PathBuf {
+    let dest = match job.output {
+        Some(o) if !job.many => o.to_owned(),
+        dir => onwc_engine::batch::document_output(input, to, dir),
+    };
+    compressed_path(dest, job.compress)
 }
 
 fn convert_one(job: &Job, input: &str) -> Result<(), Error> {
@@ -577,7 +581,9 @@ fn convert_one(job: &Job, input: &str) -> Result<(), Error> {
         }
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes)?;
-        for name in onwc_codecs_office::sheets::sheet_names(bytes.clone())? {
+        let mut book = onwc_codecs_office::sheets::Workbook::open(bytes)?;
+        let mut plan = Vec::new();
+        for name in book.names() {
             let safe: String = name
                 .chars()
                 .map(|c| {
@@ -598,26 +604,39 @@ fn convert_one(job: &Job, input: &str) -> Result<(), Error> {
                 Some(dir) => dir.join(file),
                 None => in_path.with_file_name(file),
             };
-            let opts = Options {
-                sheet: Some(name),
-                ..job.opts.clone()
-            };
-            write_atomic(
-                job,
-                &route,
-                &mut Cursor::new(&bytes),
-                &dest,
-                in_path,
-                &opts,
-                input,
-            )?;
+            let dest = compressed_path(dest, job.compress);
+            job.sheet_paths
+                .lock()
+                .expect("plan de hojas")
+                .reserve(&dest)?;
+            plan.push((name, dest));
+        }
+        if plan.is_empty() {
+            return Err(Error::Invalid("el libro no tiene hojas".into()));
+        }
+        route.validate_options(&job.opts)?;
+        if !matches!(
+            job.opts.from_encoding.to_ascii_lowercase().as_str(),
+            "utf-8" | "utf8"
+        ) {
+            return Err(Error::Invalid(
+                "la codificación de entrada no se aplica a un libro".into(),
+            ));
+        }
+        for (name, dest) in plan {
+            onwc_engine::write_generated(&dest, Some(in_path), job.force, job.compress, |out| {
+                onwc_core::pipeline::write_output(out, &job.opts, |w| {
+                    book.export(&name, to, w, &job.opts)
+                })
+            })?;
+            report_output(job, input, &dest);
         }
         return Ok(());
     }
     let dest = if stdin && job.output.is_none() {
         return Err(Error::Invalid("con entrada estándar indique -o".into()));
     } else {
-        out_path(job, &name_path, to)?
+        out_path(job, in_path, to)
     };
     write_atomic(job, &route, &mut *reader, &dest, in_path, &job.opts, input)
 }
@@ -671,15 +690,6 @@ fn write_atomic(
     input: &str,
 ) -> Result<(), Error> {
     let same_as = if input == "-" { None } else { Some(in_path) };
-    // Con --compress se añade la extensión de la capa: `salida.json` → `salida.json.gz`.
-    let dest_buf;
-    let dest = match job.compress {
-        Some(c) => {
-            dest_buf = PathBuf::from(format!("{}.{}", dest.display(), c.layer.extension()));
-            dest_buf.as_path()
-        }
-        None => dest,
-    };
     onwc_engine::write_atomic_compressed(
         route,
         reader,
@@ -693,6 +703,11 @@ fn write_atomic(
         e @ Error::Exists(_) => Error::Invalid(format!("{e} (use --force)")),
         e => e,
     })?;
+    report_output(job, input, dest);
+    Ok(())
+}
+
+fn report_output(job: &Job, input: &str, dest: &Path) {
     if job.json {
         let warnings = job
             .warnings
@@ -707,7 +722,6 @@ fn write_atomic(
     } else if !job.quiet {
         eprintln!("{input} → {}", dest.display());
     }
-    Ok(())
 }
 
 #[derive(Subcommand)]
@@ -826,6 +840,25 @@ fn run(cli: Cli) -> Result<bool, Error> {
             json,
         } => {
             let reg = registry();
+            let stdout = output.as_deref() == Some(Path::new("-"));
+            let has_stdin = inputs.iter().any(|s| s == "-");
+            if all_sheets && (stdout || has_stdin || !matches!(to, Some(Format::Csv | Format::Tsv)))
+            {
+                return Err(Error::Invalid("--all-sheets requiere archivos de entrada, --to csv o tsv y una carpeta de salida o el destino predeterminado".into()));
+            }
+            if has_stdin && (inputs.len() != 1 || from.is_none() || output.is_none()) {
+                return Err(Error::Invalid(
+                    "con entrada estándar use una sola entrada, --from y -o".into(),
+                ));
+            }
+            if stdout && compress.is_some() {
+                return Err(Error::Invalid("--compress no se combina con «-o -»".into()));
+            }
+            if to.is_none() && (stdout || inputs.len() > 1 || output.is_none()) {
+                return Err(Error::Invalid(
+                    "indique el formato de destino con --to".into(),
+                ));
+            }
             let mut values = std::collections::BTreeMap::new();
             for o in &opt {
                 let (k, v) = o.split_once('=').ok_or_else(|| {
@@ -871,7 +904,18 @@ fn run(cli: Cli) -> Result<bool, Error> {
                     threads: default_threads(jobs),
                 }),
                 warnings: Default::default(),
+                sheet_paths: std::sync::Mutex::new(onwc_engine::batch::BatchPaths::new(
+                    inputs.iter().filter(|s| *s != "-").map(Path::new),
+                )?),
             };
+            if many && !all_sheets {
+                if let Some(to) = to {
+                    let mut paths = job.sheet_paths.lock().expect("plan de salidas");
+                    for input in &inputs {
+                        paths.reserve(&out_path(&job, Path::new(input), to))?;
+                    }
+                }
+            }
             let workers = jobs
                 .unwrap_or_else(|| {
                     std::thread::available_parallelism()
@@ -903,12 +947,20 @@ fn run(cli: Cli) -> Result<bool, Error> {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let cli = Cli::parse();
+    // Los fallos de cada archivo se contabilizan dentro del lote (código 1).
+    // La validación global de convert ocurre antes de iniciar los trabajadores.
+    let convert = matches!(cli.cmd, Cmd::Convert { .. });
+    match run(cli) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
             eprintln!("onwc: {e}");
-            ExitCode::FAILURE
+            if convert && matches!(e, Error::Invalid(_)) {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }

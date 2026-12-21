@@ -380,23 +380,56 @@ impl Converter for SheetToTable {
         Loss::Possible("solo se exporta una hoja (--sheet o --all-sheets); se pierden gráficos, estilos y fórmulas")
     }
     fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, opts: &Options) -> Result<()> {
-        let sheets = read_book(
-            read_bytes(input)?,
-            Some(opts.sheet.as_deref().unwrap_or("1")),
-        )?;
-        let sheet = sheets
-            .first()
-            .ok_or_else(|| Error::Invalid("el libro no tiene hojas".into()))?;
-        if opts.write_bom(self.to) {
+        let mut book = Workbook::open(read_bytes(input)?)?;
+        let names = book.names();
+        let name = match &opts.sheet {
+            Some(s) => pick_sheet(&names, s)?,
+            None => names
+                .into_iter()
+                .next()
+                .ok_or_else(|| Error::Invalid("el libro no tiene hojas".into()))?,
+        };
+        book.export(&name, self.to, out, opts)
+    }
+}
+
+/// Mantiene un único libro abierto y libera el rango de cada hoja al terminar.
+pub struct Workbook(calamine::Sheets<Cursor<Vec<u8>>>);
+
+impl Workbook {
+    pub fn open(bytes: Vec<u8>) -> Result<Self> {
+        calamine::open_workbook_auto_from_rs(Cursor::new(bytes))
+            .map(Self)
+            .map_err(bad)
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.0.sheet_names()
+    }
+
+    pub fn export(
+        &mut self,
+        name: &str,
+        to: Format,
+        out: &mut dyn Write,
+        opts: &Options,
+    ) -> Result<()> {
+        let range = self.0.worksheet_range(name).map_err(bad)?;
+        if opts.write_bom(to) {
             out.write_all(b"\xEF\xBB\xBF")?;
         }
         let mut w = csv::WriterBuilder::new()
-            .delimiter(opts.write_delimiter(self.to))
+            .delimiter(opts.write_delimiter(to))
             .flexible(true)
             .from_writer(out);
-        for row in &sheet.rows {
-            w.write_record(row.iter().map(cell_text))
-                .map_err(|e| Error::Invalid(e.to_string()))?;
+        let (r0, c0) = range.start().unwrap_or_default();
+        for _ in 0..r0 {
+            w.write_record(std::iter::empty::<&str>()).map_err(bad)?;
+        }
+        for row in range.rows() {
+            let cells = row.iter().map(|v| cell_text(&from_data(v)));
+            w.write_record((0..c0).map(|_| String::new()).chain(cells))
+                .map_err(bad)?;
         }
         w.flush()?;
         Ok(())

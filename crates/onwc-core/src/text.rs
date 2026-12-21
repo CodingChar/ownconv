@@ -54,7 +54,7 @@ pub fn convert_line_endings(input: &str, to: LineEnding) -> String {
 /// Límite de código que admite una codificación estricta de un byte.
 /// El estándar WHATWG (encoding_rs) trata ASCII e ISO-8859-1 como
 /// Windows-1252, lo que guardaría «€» en silencio; aquí se evita.
-fn strict_limit(label: &str) -> Option<u32> {
+pub(crate) fn strict_limit(label: &str) -> Option<u32> {
     match label.trim().to_ascii_lowercase().as_str() {
         "ascii" | "us-ascii" => Some(0x80),
         "iso-8859-1" | "latin1" | "iso8859-1" => Some(0x100),

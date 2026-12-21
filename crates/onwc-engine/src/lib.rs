@@ -1,6 +1,7 @@
 //! Motor compartido por la consola, la interfaz gráfica y el menú contextual.
 pub mod archive_ops;
 mod atomic;
+pub mod batch;
 pub mod shell;
 
 use onwc_core::{
@@ -160,6 +161,19 @@ pub fn write_atomic_compressed(
     overwrite: bool,
     compress: Option<Compress>,
 ) -> Result<()> {
+    write_generated(dest, same_as, overwrite, compress, |out| {
+        pipeline::run(route, reader, out, opts)
+    })
+}
+
+/// Publicación común para conversiones y exportaciones de hojas.
+pub fn write_generated(
+    dest: &Path,
+    same_as: Option<&Path>,
+    overwrite: bool,
+    compress: Option<Compress>,
+    generate: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<()> {
     if let Some(src) = same_as {
         atomic::different(src, dest)?;
     }
@@ -167,7 +181,7 @@ pub fn write_atomic_compressed(
     match compress {
         None => {
             let mut out = BufWriter::with_capacity(64 * 1024, file);
-            pipeline::run(route, reader, &mut out, opts)?;
+            generate(&mut out)?;
             out.flush()?;
         }
         Some(c) => {
@@ -180,7 +194,7 @@ pub fn write_atomic_compressed(
                 c.level,
                 c.threads,
             )?;
-            pipeline::run(route, reader, &mut w, opts)?;
+            generate(&mut w)?;
             w.finish()?;
         }
     }
