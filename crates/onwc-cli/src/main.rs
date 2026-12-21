@@ -47,6 +47,9 @@ enum Cmd {
         /// Saltos de línea de la salida (por defecto se conservan).
         #[arg(long, value_enum)]
         eol: Option<Eol>,
+        /// Hoja de cálculo a exportar (nombre o número desde 1).
+        #[arg(long)]
+        sheet: Option<String>,
         /// Sobrescribe archivos de salida existentes.
         #[arg(long)]
         force: bool,
@@ -179,7 +182,7 @@ fn run(cli: Cli) -> Result<bool, Error> {
             Ok(true)
         }
         Cmd::Convert {
-            inputs, to, from, output, from_encoding, to_encoding, eol, force, jobs, quiet,
+            inputs, to, from, output, from_encoding, to_encoding, eol, sheet, force, jobs, quiet,
         } => {
             let reg = registry();
             let many = inputs.len() > 1;
@@ -195,6 +198,7 @@ fn run(cli: Cli) -> Result<bool, Error> {
                         Eol::Lf => LineEnding::Lf,
                         Eol::Crlf => LineEnding::Crlf,
                     }),
+                    sheet,
                 },
                 to,
                 from,

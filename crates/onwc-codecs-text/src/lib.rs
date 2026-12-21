@@ -27,6 +27,6 @@ pub fn register_all(r: &mut Registry) {
 #[cfg(test)]
 pub(crate) fn run_str(c: &dyn onwc_core::Converter, input: &str) -> String {
     let mut out = Vec::new();
-    c.convert(&mut std::io::Cursor::new(input.as_bytes()), &mut out).unwrap();
+    c.convert(&mut std::io::Cursor::new(input.as_bytes()), &mut out, &onwc_core::Options::default()).unwrap();
     String::from_utf8(out).unwrap()
 }

@@ -3,10 +3,11 @@
 pub mod convert;
 pub mod error;
 pub mod format;
+pub mod options;
 pub mod pipeline;
 pub mod text;
 
 pub use convert::{Converter, Loss, Registry, Route};
 pub use error::{Error, Result};
 pub use format::Format;
-pub use pipeline::Options;
+pub use options::Options;

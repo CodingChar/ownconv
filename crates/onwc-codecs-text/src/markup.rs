@@ -1,6 +1,6 @@
 //! TXT ↔ Markdown ↔ HTML.
-use onwc_core::{Converter, Format, Loss, Result};
-use pulldown_cmark::{html, CowStr, Event, Options, Parser, Tag, TagEnd};
+use onwc_core::{Converter, Format, Loss, Options, Result};
+use pulldown_cmark::{html, CowStr, Event, Options as MdOptions, Parser, Tag, TagEnd};
 use std::io::{BufRead, Write};
 
 /// TXT → Markdown: conserva los párrafos y los saltos de línea internos.
@@ -14,7 +14,7 @@ impl Converter for TxtToMarkdown {
     fn output_format(&self) -> Format {
         Format::Markdown
     }
-    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<()> {
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
         let mut prev: Option<String> = None;
         let mut line = String::new();
         loop {
@@ -66,7 +66,7 @@ impl Converter for MarkdownToTxt {
     fn loss(&self) -> Loss {
         Loss::Possible("se pierden el formato, los enlaces y las imágenes")
     }
-    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<()> {
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
         let src = read_all(input)?;
         let mut o = String::new();
         let mut lists: Vec<Option<u64>> = Vec::new();
@@ -132,11 +132,11 @@ impl Converter for MarkdownToTxt {
     }
 }
 
-fn parser_options() -> Options {
-    Options::ENABLE_TABLES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_FOOTNOTES
+pub(crate) fn parser_options() -> MdOptions {
+    MdOptions::ENABLE_TABLES
+        | MdOptions::ENABLE_STRIKETHROUGH
+        | MdOptions::ENABLE_TASKLISTS
+        | MdOptions::ENABLE_FOOTNOTES
 }
 
 fn page(title: &str, body: &str) -> String {
@@ -163,7 +163,7 @@ impl Converter for MarkdownToHtml {
     fn output_format(&self) -> Format {
         Format::Html
     }
-    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<()> {
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
         let src = read_all(input)?;
         let mut title = String::new();
         let mut in_h = false;
@@ -205,7 +205,7 @@ impl Converter for TxtToHtml {
     fn output_format(&self) -> Format {
         Format::Html
     }
-    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<()> {
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
         let src = read_all(input)?;
         let mut body = String::new();
         let mut para: Vec<&str> = Vec::new();

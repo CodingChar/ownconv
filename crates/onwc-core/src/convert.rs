@@ -1,5 +1,5 @@
 //! Contrato de los códecs y grafo de conversiones.
-use crate::{error::*, format::Format};
+use crate::{error::*, format::Format, options::Options};
 use std::io::{BufRead, Cursor, Write};
 
 /// Qué se puede perder al aplicar una conversión.
@@ -16,7 +16,7 @@ pub trait Converter: Send + Sync {
     fn loss(&self) -> Loss {
         Loss::None
     }
-    fn convert(&self, input: &mut dyn BufRead, output: &mut dyn Write) -> Result<()>;
+    fn convert(&self, input: &mut dyn BufRead, output: &mut dyn Write, opts: &Options) -> Result<()>;
 }
 
 /// Registro de todas las conversiones disponibles.
@@ -111,22 +111,22 @@ impl Route<'_> {
 
     /// Ejecuta la ruta. El primer y último paso van en flujo; los
     /// intermedios se guardan en memoria.
-    pub fn run(&self, input: &mut dyn BufRead, output: &mut dyn Write) -> Result<()> {
+    pub fn run(&self, input: &mut dyn BufRead, output: &mut dyn Write, opts: &Options) -> Result<()> {
         match self.steps.as_slice() {
             [] => {
                 std::io::copy(input, output)?;
                 Ok(())
             }
-            [only] => only.convert(input, output),
+            [only] => only.convert(input, output, opts),
             [first, middle @ .., last] => {
                 let mut buf = Vec::new();
-                first.convert(input, &mut buf)?;
+                first.convert(input, &mut buf, opts)?;
                 for step in middle {
                     let mut next = Vec::new();
-                    step.convert(&mut Cursor::new(&buf), &mut next)?;
+                    step.convert(&mut Cursor::new(&buf), &mut next, opts)?;
                     buf = next;
                 }
-                last.convert(&mut Cursor::new(&buf), output)
+                last.convert(&mut Cursor::new(&buf), output, opts)
             }
         }
     }

@@ -1,22 +1,7 @@
 //! Ejecución completa de una conversión: codificación de entrada,
 //! ruta de formatos y codificación/saltos de línea de salida.
-use crate::{convert::Route, error::*, text};
+use crate::{convert::Route, error::*, options::Options, text};
 use std::io::{BufRead, Cursor, Write};
-
-/// Opciones comunes a todas las conversiones de texto.
-#[derive(Debug, Clone)]
-pub struct Options {
-    pub from_encoding: String,
-    pub to_encoding: String,
-    /// `None` conserva los saltos de línea tal como salen del códec.
-    pub eol: Option<text::LineEnding>,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Self { from_encoding: "utf-8".into(), to_encoding: "utf-8".into(), eol: None }
-    }
-}
 
 fn is_utf8(label: &str) -> bool {
     matches!(label.trim().to_ascii_lowercase().as_str(), "utf-8" | "utf8")
@@ -38,7 +23,7 @@ pub fn run(
 ) -> Result<()> {
     let pre = !is_utf8(&opts.from_encoding);
     let post = !is_utf8(&opts.to_encoding) || opts.eol.is_some();
-    if (pre || post) && !(route.from.is_text() && route.to.is_text()) {
+    if (pre && !route.from.is_text()) || (post && !route.to.is_text()) {
         return Err(Error::Invalid(
             "las opciones de codificación y saltos de línea solo se aplican a formatos de texto"
                 .into(),
@@ -47,7 +32,7 @@ pub fn run(
     // Camino rápido: todo en flujo, sin cargar el archivo en memoria.
     if !pre && !post {
         skip_bom(input)?;
-        return route.run(input, output);
+        return route.run(input, output, opts);
     }
     let decoded;
     let mut src: Box<dyn BufRead + '_> = if pre {
@@ -60,10 +45,10 @@ pub fn run(
         Box::new(input)
     };
     if !post {
-        return route.run(&mut *src, output);
+        return route.run(&mut *src, output, opts);
     }
     let mut buf = Vec::new();
-    route.run(&mut *src, &mut buf)?;
+    route.run(&mut *src, &mut buf, opts)?;
     let s = String::from_utf8(buf)
         .map_err(|_| Error::Invalid("el resultado no es texto UTF-8 válido".into()))?;
     let s = match opts.eol {

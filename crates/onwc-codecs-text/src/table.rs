@@ -1,5 +1,5 @@
 //! Tablas: CSV, TSV, JSON, y tablas HTML y Markdown.
-use onwc_core::{Converter, Error, Format, Loss, Result};
+use onwc_core::{Converter, Error, Format, Loss, Options, Result};
 use std::io::{BufRead, Write};
 
 fn delimiter(f: Format) -> u8 {
@@ -50,7 +50,7 @@ impl Converter for Retabulate {
     fn output_format(&self) -> Format {
         self.to
     }
-    fn convert(&self, input: &mut dyn BufRead, output: &mut dyn Write) -> Result<()> {
+    fn convert(&self, input: &mut dyn BufRead, output: &mut dyn Write, _opts: &Options) -> Result<()> {
         let mut rdr = reader(self.from, input);
         let mut wtr = writer(self.to, output);
         let mut rec = csv::ByteRecord::new();
@@ -88,7 +88,7 @@ impl Converter for TableToJson {
     fn loss(&self) -> Loss {
         Loss::Possible("todos los valores se guardan como texto")
     }
-    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<()> {
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
         let mut rdr = reader(self.from, input);
         let mut records = rdr.records();
         let Some(first) = records.next() else {
@@ -152,7 +152,7 @@ impl Converter for JsonToTable {
     fn loss(&self) -> Loss {
         Loss::Possible("se pierden los tipos (números, booleanos y nulos pasan a texto)")
     }
-    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<()> {
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
         use serde_json::Value;
         let value: Value = serde_json::from_reader(input)
             .map_err(|e| Error::Invalid(format!("JSON no válido: {e}")))?;
@@ -232,7 +232,7 @@ impl Converter for TableToHtml {
     fn loss(&self) -> Loss {
         Loss::Possible("se pierde el cálculo automático y los estilos")
     }
-    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<()> {
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
         out.write_all(
             b"<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n\
               <title>Tabla</title>\n</head>\n<body>\n<table>\n",
@@ -286,7 +286,7 @@ impl Converter for TableToMarkdown {
     fn loss(&self) -> Loss {
         Loss::Possible("se pierde el cálculo automático y los estilos")
     }
-    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<()> {
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
         let rows = read_rows(self.from, input)?;
         let width = rows.iter().map(Vec::len).max().unwrap_or(0);
         if width == 0 {
@@ -338,7 +338,7 @@ mod tests {
     fn encabezados_repetidos_son_error() {
         let mut out = Vec::new();
         let e = TableToJson::new(Format::Csv)
-            .convert(&mut "a,a\n1,2\n".as_bytes(), &mut out)
+            .convert(&mut "a,a\n1,2\n".as_bytes(), &mut out, &Options::default())
             .unwrap_err();
         assert!(e.to_string().contains("repetido"));
     }
@@ -352,7 +352,7 @@ mod tests {
         assert_eq!(csv, "a,b,c\n1,x,\ntrue,\"y,z\",\n");
         let mut out = Vec::new();
         let e = JsonToTable::new(Format::Csv)
-            .convert(&mut r#"[{"a":[1,2]}]"#.as_bytes(), &mut out)
+            .convert(&mut r#"[{"a":[1,2]}]"#.as_bytes(), &mut out, &Options::default())
             .unwrap_err();
         assert!(e.to_string().contains("anidados"));
     }

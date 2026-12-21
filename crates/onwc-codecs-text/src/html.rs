@@ -1,6 +1,6 @@
 //! HTML → TXT y HTML → Markdown con un analizador propio y tolerante.
 //! No ejecuta ni interpreta scripts: solo recorre etiquetas y texto.
-use onwc_core::{Converter, Format, Loss, Result};
+use onwc_core::{Converter, Format, Loss, Options, Result};
 use std::io::{BufRead, Write};
 
 enum Tok {
@@ -441,7 +441,7 @@ impl Converter for HtmlToTxt {
     fn loss(&self) -> Loss {
         Loss::Possible("se pierden el diseño, los estilos, los enlaces y las imágenes")
     }
-    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<()> {
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
         out.write_all(render(&read_all(input)?, Mode::Text).as_bytes())?;
         Ok(())
     }
@@ -460,7 +460,7 @@ impl Converter for HtmlToMarkdown {
     fn loss(&self) -> Loss {
         Loss::Possible("se pierden los estilos y las tablas pasan a filas de texto")
     }
-    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<()> {
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
         out.write_all(render(&read_all(input)?, Mode::Markdown).as_bytes())?;
         Ok(())
     }
