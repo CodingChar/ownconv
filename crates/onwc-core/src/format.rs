@@ -17,6 +17,7 @@ pub enum Format {
     Xlsx,
     Xls,
     Ods,
+    Pdf,
 }
 
 impl Format {
@@ -33,6 +34,7 @@ impl Format {
         Format::Xlsx,
         Format::Xls,
         Format::Ods,
+        Format::Pdf,
     ];
 
     pub fn name(self) -> &'static str {
@@ -49,6 +51,7 @@ impl Format {
             Self::Xlsx => "XLSX",
             Self::Xls => "XLS",
             Self::Ods => "ODS",
+            Self::Pdf => "PDF",
         }
     }
 
@@ -67,6 +70,7 @@ impl Format {
             Self::Xlsx => &["xlsx", "xlsm"],
             Self::Xls => &["xls"],
             Self::Ods => &["ods"],
+            Self::Pdf => &["pdf"],
         }
     }
 

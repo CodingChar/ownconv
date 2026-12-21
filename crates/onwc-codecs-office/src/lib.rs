@@ -9,6 +9,7 @@ pub mod read_text;
 pub mod render;
 pub mod rtf;
 pub mod sheets;
+pub use sheets::table_to_xlsx;
 pub(crate) mod xml;
 mod zipio;
 
@@ -28,7 +29,7 @@ fn read_string(input: &mut dyn BufRead) -> Result<String> {
 }
 
 /// Lee un documento de cualquiera de los formatos de texto con estructura.
-fn read_doc(f: Format, input: &mut dyn BufRead) -> Result<Document> {
+pub fn read_document(f: Format, input: &mut dyn BufRead) -> Result<Document> {
     Ok(match f {
         Format::Txt => read_text::from_txt(&read_string(input)?),
         Format::Markdown => read_text::from_markdown(&read_string(input)?),
@@ -91,7 +92,7 @@ impl Converter for ViaModel {
         output: &mut dyn Write,
         _opts: &Options,
     ) -> Result<()> {
-        let doc = read_doc(self.from, input)?;
+        let doc = read_document(self.from, input)?;
         write_doc(self.to, &doc, output)
     }
 }

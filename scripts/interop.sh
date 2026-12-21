@@ -51,4 +51,13 @@ for f in docx odt rtf; do
   want="# Título ñ"; [ "$f" = rtf ] && want="Título ñ"
   check "onwc lee $f de LibreOffice" "$want" "$T/back_$f.md"
 done
+if command -v pdftotext >/dev/null; then
+  for f in md csv; do
+    src="$T/doc.md"; [ $f = csv ] && src="$T/t.csv"
+    "$ONWC" convert -q "$src" --to pdf -o "$T/$f.pdf"
+    pdftotext -layout "$T/$f.pdf" "$T/$f.pdf.txt"
+    want="Título ñ"; [ $f = csv ] && want="Ana, ñ"
+    check "pdftotext lee el PDF de $f" "$want" "$T/$f.pdf.txt"
+  done
+fi
 exit $fail

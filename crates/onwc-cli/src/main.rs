@@ -73,6 +73,7 @@ fn registry() -> Registry {
     let mut r = Registry::new();
     onwc_codecs_text::register_all(&mut r);
     onwc_codecs_office::register_all(&mut r);
+    onwc_codecs_pdf::register_all(&mut r);
     r
 }
 
@@ -146,22 +147,50 @@ fn convert_one(job: &Job, input: &str) -> Result<(), Error> {
         return Ok(());
     }
     if job.all_sheets {
-        if stdin || !matches!(from, Format::Xlsx | Format::Xls | Format::Ods) || !matches!(to, Format::Csv | Format::Tsv) {
-            return Err(Error::Invalid("--all-sheets solo sirve para libros (XLSX, XLS, ODS) hacia CSV o TSV".into()));
+        if stdin
+            || !matches!(from, Format::Xlsx | Format::Xls | Format::Ods)
+            || !matches!(to, Format::Csv | Format::Tsv)
+        {
+            return Err(Error::Invalid(
+                "--all-sheets solo sirve para libros (XLSX, XLS, ODS) hacia CSV o TSV".into(),
+            ));
         }
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes)?;
         for name in onwc_codecs_office::sheets::sheet_names(bytes.clone())? {
-            let safe: String = name.chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
-            let stem = in_path.file_stem().and_then(|s| s.to_str()).unwrap_or("salida");
+            let safe: String = name
+                .chars()
+                .map(|c| {
+                    if "<>:\"/\\|?*".contains(c) || c.is_control() {
+                        '_'
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            let stem = in_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("salida");
             let file = format!("{stem}-{safe}.{}", to.extensions()[0]);
             // Con --all-sheets, -o es siempre una carpeta.
             let dest = match job.output {
                 Some(dir) => dir.join(file),
                 None => in_path.with_file_name(file),
             };
-            let opts = Options { sheet: Some(name), ..job.opts.clone() };
-            write_atomic(job, &route, &mut Cursor::new(&bytes), &dest, in_path, &opts, input)?;
+            let opts = Options {
+                sheet: Some(name),
+                ..job.opts.clone()
+            };
+            write_atomic(
+                job,
+                &route,
+                &mut Cursor::new(&bytes),
+                &dest,
+                in_path,
+                &opts,
+                input,
+            )?;
         }
         return Ok(());
     }
@@ -183,18 +212,29 @@ fn write_atomic(
     opts: &Options,
     input: &str,
 ) -> Result<(), Error> {
-    if input != "-" && fs::canonicalize(dest).ok() == fs::canonicalize(in_path).ok() && dest.exists() {
-        return Err(Error::Invalid(format!("{}: la salida coincide con la entrada", dest.display())));
+    if input != "-"
+        && fs::canonicalize(dest).ok() == fs::canonicalize(in_path).ok()
+        && dest.exists()
+    {
+        return Err(Error::Invalid(format!(
+            "{}: la salida coincide con la entrada",
+            dest.display()
+        )));
     }
     if dest.exists() && !job.force {
-        return Err(Error::Invalid(format!("{}: ya existe (use --force)", dest.display())));
+        return Err(Error::Invalid(format!(
+            "{}: ya existe (use --force)",
+            dest.display()
+        )));
     }
     if let Some(dir) = dest.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(dir)?;
     }
     let tmp = dest.with_file_name(format!(
         ".{}.onwc-tmp",
-        dest.file_name().and_then(|s| s.to_str()).unwrap_or("salida")
+        dest.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("salida")
     ));
     let result = (|| -> Result<(), Error> {
         let mut out = BufWriter::with_capacity(64 * 1024, File::create(&tmp)?);

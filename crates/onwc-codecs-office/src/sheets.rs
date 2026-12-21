@@ -470,8 +470,17 @@ mod tests {
     fn varias_hojas_en_ambos_formatos() {
         let t = |s: &str| Cell::Text(s.into());
         let book = vec![
-            Sheet { name: "Ventas".into(), rows: vec![vec![t("a"), Cell::Number(1.5)], vec![Cell::Empty, Cell::Bool(true)]] },
-            Sheet { name: "Ventas".into(), rows: vec![vec![t("otra")]] },
+            Sheet {
+                name: "Ventas".into(),
+                rows: vec![
+                    vec![t("a"), Cell::Number(1.5)],
+                    vec![Cell::Empty, Cell::Bool(true)],
+                ],
+            },
+            Sheet {
+                name: "Ventas".into(),
+                rows: vec![vec![t("otra")]],
+            },
         ];
         for bytes in [write_xlsx(&book).unwrap(), write_ods(&book).unwrap()] {
             let names = sheet_names(bytes.clone()).unwrap();
@@ -493,4 +502,35 @@ mod tests {
         assert_eq!(sheet_name("'", &[]), "Hoja");
         assert_eq!(sheet_name(&"x".repeat(40), &[]).chars().count(), 31);
     }
+}
+
+/// CSV o TSV → bytes de un XLSX (para reutilizar la lectura de celdas).
+pub fn table_to_xlsx(from: Format, input: &mut dyn BufRead) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    TableToSheet {
+        from,
+        to: Format::Xlsx,
+    }
+    .convert(input, &mut out, &Options::default())?;
+    Ok(out)
+}
+
+/// Libro → documento: un título por hoja (si hay varias) y una tabla con su contenido.
+pub fn book_to_document(sheets: &[Sheet]) -> crate::model::Document {
+    use crate::model::{Block, Document, Inline};
+    let mut blocks = Vec::new();
+    for sh in sheets {
+        if sheets.len() > 1 {
+            blocks.push(Block::Heading(2, vec![Inline::Text(sh.name.clone())]));
+        }
+        let rows: Vec<Vec<Vec<Inline>>> = sh
+            .rows
+            .iter()
+            .map(|r| r.iter().map(|c| vec![Inline::Text(cell_text(c))]).collect())
+            .collect();
+        if !rows.is_empty() {
+            blocks.push(Block::Table(rows));
+        }
+    }
+    Document { blocks }
 }
