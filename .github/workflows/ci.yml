@@ -1,6 +1,8 @@
 name: CI
 on:
+  workflow_call:
   push:
+    tags-ignore: ["v*"]
   pull_request:
 jobs:
   test:
@@ -16,13 +18,13 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Herramientas de referencia (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y p7zip-full zip unzip xz-utils zstd bzip2 gzip tar
-          for t in 7z zip unzip xz zstd bzip2 gzip tar; do command -v "$t"; done
+          sudo apt-get install -y p7zip-full zip unzip xz-utils zstd bzip2 gzip tar libreoffice-writer libreoffice-calc libreoffice-impress poppler-utils ffmpeg
+          for t in 7z zip unzip xz zstd bzip2 gzip tar soffice pdftotext ffmpeg ffprobe; do command -v "$t"; done
       - name: Herramientas de referencia (Windows, informativo)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -35,12 +37,17 @@ jobs:
         if: runner.os == 'Linux'
         env:
           ONWC_REQUIRE_TOOLS: "1"
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
       - name: Pruebas
         if: runner.os != 'Linux'
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
+      - name: Interoperabilidad con LibreOffice, Poppler y FFmpeg
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked -p onwc-cli
+          ./scripts/interop.sh
       - name: Binarios de release
-        run: cargo build --release -p onwc-cli -p onwc-gui
+        run: cargo build --locked --release -p onwc-cli -p onwc-gui
   supply-chain:
     runs-on: ubuntu-latest
     steps:

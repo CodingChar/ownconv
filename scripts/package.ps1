@@ -4,7 +4,8 @@ $ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent $PSScriptRoot)
 $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
 $name = "onwc-$ver-windows-x86_64"
-cargo build --release -p onwc-cli -p onwc-gui
+cargo build --locked --release -p onwc-cli -p onwc-gui
+if ($LASTEXITCODE -ne 0) { throw "Falló la compilación de OwnConv" }
 $out = "dist\$name"
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force $out | Out-Null

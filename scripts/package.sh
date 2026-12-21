@@ -7,7 +7,7 @@ ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 [ -n "$ver" ] || ver=$(cargo metadata --no-deps --format-version 1 | sed -n 's/.*"name":"onwc-cli","version":"\([^"]*\)".*/\1/p')
 arch=$(uname -m)
 name="onwc-${ver:-0}-linux-$arch"
-cargo build --release -p onwc-cli -p onwc-gui
+cargo build --locked --release -p onwc-cli -p onwc-gui
 out="dist/$name"
 rm -rf "dist/$name"
 mkdir -p "$out"

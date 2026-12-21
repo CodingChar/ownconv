@@ -5,7 +5,10 @@ on:
   # A mano solo compila y empaqueta (sirve de prueba); no publica nada.
   workflow_dispatch:
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
   package:
+    needs: verify
     strategy:
       fail-fast: true
       matrix:
