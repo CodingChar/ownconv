@@ -445,3 +445,16 @@ fn convert_con_capas_y_entre_contenedores() {
         err(&o)
     );
 }
+
+#[test]
+fn argumentos_de_archivo_invalidos_devuelven_dos() {
+    for args in [
+        vec!["test", "a.zip", "--max-size", "incorrecto"],
+        vec!["unpack", "a.zip", "b.zip", "-o", "destino"],
+        vec!["pack", "a.csv", "-o", "a.tar", "--password"],
+    ] {
+        let out = onwc().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{}", err(&out));
+        assert!(out.stdout.is_empty());
+    }
+}

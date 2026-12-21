@@ -60,8 +60,8 @@ struct PasswordArgs {
 #[derive(clap::Args, Clone)]
 struct LimitArgs {
     /// Bytes descomprimidos máximos en total (admite K, M, G, T; por defecto 64G).
-    #[arg(long, value_name = "TAMAÑO")]
-    max_size: Option<String>,
+    #[arg(long, value_name = "TAMAÑO",value_parser=parse_size)]
+    max_size: Option<u64>,
     /// Número máximo de entradas (por defecto 1000000).
     #[arg(long)]
     max_files: Option<u64>,
@@ -86,10 +86,10 @@ fn parse_size(s: &str) -> Result<u64, Error> {
         .ok_or_else(|| Error::Invalid(format!("tamaño no válido: «{s}» (ejemplos: 500M, 2G)")))
 }
 
-fn limits_from(a: &LimitArgs) -> Result<Limits, Error> {
+fn limits_from(a: &LimitArgs) -> Limits {
     let mut l = Limits::default();
-    if let Some(s) = &a.max_size {
-        l.max_total_bytes = parse_size(s)?;
+    if let Some(s) = a.max_size {
+        l.max_total_bytes = s;
     }
     if let Some(n) = a.max_files {
         l.max_entries = n;
@@ -97,7 +97,7 @@ fn limits_from(a: &LimitArgs) -> Result<Limits, Error> {
     if let Some(n) = a.max_ratio {
         l.max_ratio = n;
     }
-    Ok(l)
+    l
 }
 
 fn read_password(a: &PasswordArgs, confirm: bool) -> Result<Option<String>, Error> {
@@ -167,17 +167,6 @@ fn run_pack(a: PackArgs) -> Result<bool, Error> {
     } = a;
     use onwc_engine::archive_ops as ops;
     let reg = ops::archive_registry();
-    let wants_password = pass.password || pass.password_file.is_some();
-    if wants_password
-        && !matches!(
-            ArchiveSpec::from_path(&output).and_then(|(s, _)| s.container),
-            Some(ArchiveKind::Zip | ArchiveKind::SevenZ)
-        )
-    {
-        return Err(Error::Invalid(
-            "las contraseñas solo se admiten al crear archivos .zip o .7z".into(),
-        ));
-    }
     let st = ops::ArchiveSettings {
         opts: ArchiveOptions {
             level,
@@ -215,10 +204,11 @@ fn run_unpack(
     quiet: bool,
 ) -> Result<bool, Error> {
     use onwc_engine::archive_ops as ops;
-    if output.is_some() && archives.len() > 1 {
-        return Err(Error::Invalid(
-            "-o solo admite un archivo; con varios se extrae cada uno junto a sí mismo".into(),
-        ));
+    if archives.len() > 1 {
+        let mut paths = onwc_engine::batch::BatchPaths::new(archives.iter().map(PathBuf::as_path))?;
+        for archive in &archives {
+            paths.reserve(&ops::default_extract_dest(archive))?;
+        }
     }
     let reg = ops::archive_registry();
     let st = ops::ArchiveSettings {
@@ -226,7 +216,7 @@ fn run_unpack(
             password: read_password(&pass, false)?,
             ..Default::default()
         },
-        limits: limits_from(&limits)?,
+        limits: limits_from(&limits),
         ..Default::default()
     };
     let mut ok = true;
@@ -273,7 +263,7 @@ fn run_list(
             password: read_password(&pass, false)?,
             ..Default::default()
         },
-        limits: limits_from(&limits)?,
+        limits: limits_from(&limits),
         ..Default::default()
     };
     let entries = ops::list(&reg, &archive, &st)?;
@@ -313,7 +303,7 @@ fn run_test(archives: Vec<PathBuf>, pass: PasswordArgs, limits: LimitArgs) -> Re
             password: read_password(&pass, false)?,
             ..Default::default()
         },
-        limits: limits_from(&limits)?,
+        limits: limits_from(&limits),
         ..Default::default()
     };
     let mut ok = true;
@@ -531,9 +521,6 @@ fn convert_one(job: &Job, input: &str) -> Result<(), Error> {
             Error::Invalid(format!("{input}: indique el formato de origen con --from"))
         })?;
     let to_stdout = job.output.is_some_and(|o| o == Path::new("-"));
-    if to_stdout && job.compress.is_some() {
-        return Err(Error::Invalid("--compress no se combina con «-o -»".into()));
-    }
     let to = job
         .to
         .or_else(|| {
@@ -633,11 +620,7 @@ fn convert_one(job: &Job, input: &str) -> Result<(), Error> {
         }
         return Ok(());
     }
-    let dest = if stdin && job.output.is_none() {
-        return Err(Error::Invalid("con entrada estándar indique -o".into()));
-    } else {
-        out_path(job, in_path, to)
-    };
+    let dest = out_path(job, in_path, to);
     write_atomic(job, &route, &mut *reader, &dest, in_path, &job.opts, input)
 }
 
@@ -868,16 +851,21 @@ fn run(cli: Cli) -> Result<bool, Error> {
                 values.insert(k.trim().to_string(), v.trim().to_string());
             }
             let many = inputs.len() > 1;
-            if json && output.as_deref().is_some_and(|o| o == Path::new("-")) {
+            if json && stdout {
                 return Err(Error::Invalid(
                     "--json no se puede combinar con «-o -»".into(),
                 ));
             }
-            if many && output.as_deref().is_some_and(|o| o == Path::new("-")) {
+            if many && stdout {
                 return Err(Error::Invalid(
                     "«-o -» solo admite un archivo de entrada".into(),
                 ));
             }
+            let paths = if many || all_sheets {
+                onwc_engine::batch::BatchPaths::new(inputs.iter().map(Path::new))?
+            } else {
+                Default::default()
+            };
             let job = Job {
                 reg: &reg,
                 opts: Options {
@@ -904,9 +892,7 @@ fn run(cli: Cli) -> Result<bool, Error> {
                     threads: default_threads(jobs),
                 }),
                 warnings: Default::default(),
-                sheet_paths: std::sync::Mutex::new(onwc_engine::batch::BatchPaths::new(
-                    inputs.iter().filter(|s| *s != "-").map(Path::new),
-                )?),
+                sheet_paths: std::sync::Mutex::new(paths),
             };
             if many && !all_sheets {
                 if let Some(to) = to {
@@ -948,6 +934,29 @@ fn run(cli: Cli) -> Result<bool, Error> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    match &cli.cmd {
+        Cmd::Unpack {
+            archives,
+            output: Some(_),
+            ..
+        } if archives.len() > 1 => {
+            eprintln!(
+                "onwc: -o solo admite un archivo; con varios se extrae cada uno junto a sí mismo"
+            );
+            return ExitCode::from(2);
+        }
+        Cmd::Pack(a)
+            if (a.pass.password || a.pass.password_file.is_some())
+                && !matches!(
+                    ArchiveSpec::from_path(&a.output).and_then(|(s, _)| s.container),
+                    Some(ArchiveKind::Zip | ArchiveKind::SevenZ)
+                ) =>
+        {
+            eprintln!("onwc: las contraseñas solo se admiten al crear archivos .zip o .7z");
+            return ExitCode::from(2);
+        }
+        _ => {}
+    }
     // Los fallos de cada archivo se contabilizan dentro del lote (código 1).
     // La validación global de convert ocurre antes de iniciar los trabajadores.
     let convert = matches!(cli.cmd, Cmd::Convert { .. });
