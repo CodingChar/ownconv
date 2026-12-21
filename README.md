@@ -36,10 +36,23 @@ Conversiones disponibles (todas locales, en Rust puro):
   lee entera en memoria (tope de 1 GiB). Medido con 10 min de estéreo 44,1 kHz: WAV→FLAC 6,6 s y 121 MB;
   MP3→FLAC 7,5 s y 27 MB; WAV→AIFF 0,7 s.
 
+- Archivos comprimidos (todo en Rust, sin bibliotecas en C): contenedores **ZIP**, **7z** y **TAR**, y capas
+  **gzip, bzip2, xz y zstd** (solas, como `notas.csv.gz`, o bajo TAR: `.tar.gz`, `.tgz`, `.tar.bz2`, `.tar.xz`,
+  `.tar.zst`). Se pueden crear, listar, probar, extraer y convertir de un contenedor a otro. ZIP y 7z admiten
+  contraseña (AES-256; en 7z también se cifran los nombres). Ver «Archivos comprimidos» más abajo.
+
 Rendimiento medido (CSV de 1 millón de filas): CSV→XLSX 5,3 s con 35 MB de memoria; CSV→ODS 5,3 s con 28 MB;
 CSV→TSV de 79 MB en 0,3 s con 7 MB. Leer XLSX grande sí carga la hoja en memoria (≈ 470 MB por millón de filas).
 
 ## Lo que no hace (todavía)
+
+- **RAR**: se reconoce y se explica que no está soportado. El formato es propietario y la única implementación
+  completa es en C++ con una licencia que prohíbe crear compresores, así que no entra en un proyecto libre en
+  Rust puro. Extraiga con 7-Zip o WinRAR; no se puede crear RAR.
+- Compresión: zstd solo ofrece un nivel (el codificador en Rust puro solo implementa «rápido»); ZIP y 7z
+  necesitan un archivo en disco (guardan el índice al final), no una tubería; 7z se escribe sin modo sólido
+  (un bloque por archivo: se empaqueta en flujo, pero muchos archivos pequeños comprimen algo peor que con 7-Zip);
+  ZIP no admite enlaces duros ni cifrar con el método antiguo (ZipCrypto solo se lee).
 
 - OCR de PDF escaneados: se rechazan con un mensaje claro. PDF → imagen tampoco, porque exige rasterizar páginas.
 - Escribir MP3, AAC, OGG, Opus o WMA (no hay codificadores en Rust puro de calidad suficiente); Opus y WMA
@@ -60,6 +73,32 @@ CSV→TSV de 79 MB en 0,3 s con 7 MB. Leer XLSX grande sí carga la hoja en memo
     onwc shell install                          # «Extraer con OwnConv…» en el menú contextual
     onwc shell uninstall
     onwc-gui archivo.docx                       # interfaz gráfica, con archivos precargados
+
+### Archivos comprimidos
+
+    onwc pack proyecto/ -o proyecto.tar.zst        # el formato sale de la extensión de -o
+    onwc pack fotos/ docs/ -o todo.zip -x '*.tmp' -x node_modules
+    onwc pack datos/ -o datos.7z -l 9 --password   # pide la contraseña sin mostrarla (o --password-file)
+    onwc pack log.txt -o log.txt.xz                # capa suelta: un solo archivo
+    onwc list todo.zip [--json]                    # sin extraer; marca las entradas peligrosas
+    onwc test *.tar.gz                             # lee todo y comprueba la integridad, sin escribir
+    onwc unpack todo.zip                           # crea ./todo/ junto al archivo
+    onwc unpack a.7z -o destino/ --force
+    onwc convert paquete.tar.gz -o paquete.zip     # de contenedor a contenedor, en flujo
+    onwc convert notas.csv.gz --to json            # atraviesa la capa: crea notas.json
+    onwc convert datos.csv --to json --compress xz # crea datos.json.xz
+
+El formato se reconoce por el contenido, no por la extensión. Los DOCX, XLSX, PPTX y ODF son ZIP por dentro
+pero se tratan como documentos, no como archivos comprimidos.
+
+**Seguridad al extraer** (probada con archivos hostiles): se rechazan rutas con `..`, absolutas, UNC o con
+unidad (`C:`), y nada se escribe a través de un enlace simbólico ni fuera del destino; un enlace que apunta fuera hace
+rechazar el archivo entero (error, sin extraer nada); se quitan setuid/setgid; hay topes de bytes totales (64 GiB), de entradas (1 000 000) y de
+razón de compresión (10 000×, pasado 1 GiB) que se pueden bajar con `--max-size`, `--max-files` y
+`--max-ratio`; un tamaño declarado que no coincide con los datos reales se trata como corrupción. En Windows
+se renombran los nombres reservados (`CON`, `NUL`, `COM1`…), los caracteres prohibidos y los nombres que solo
+se distinguen por mayúsculas. La extracción va a una carpeta temporal y se renombra al terminar: si falla o se
+cancela no queda nada a medias. La contraseña nunca se acepta como argumento (quedaría en el historial).
 
 El formato de origen se detecta por el contenido (firmas y estructura interna) y, si no se reconoce, por la extensión:
 un `.doc` que en realidad es DOCX se convierte bien. `--json` imprime un objeto por archivo para scripts.
@@ -118,7 +157,9 @@ ni el registro se han podido ejecutar en Windows durante el desarrollo (solo se 
 ## Estructura
 
 - `onwc-core`: formatos, errores, registro y grafo de conversiones, tubería de ejecución.
-- `onwc-codecs-text`, `-office`, `-pdf`, `-subs`: una familia de códecs por crate.
+- `onwc-codecs-text`, `-office`, `-pdf`, `-subs`, `-audio`, `-image`: una familia de códecs por crate.
+- `onwc-codecs-archive`: capas gz/bz2/xz/zst y contenedores TAR, ZIP y 7z; `onwc-core::archive` fija los
+  contratos y la política de seguridad (rutas, límites, extractor a disco) que comparten todos.
 - `onwc-engine`: registro completo, conversión de archivos (escritura atómica) e integración con el shell.
 - `onwc-cli`: el binario `onwc`. `onwc-gui`: interfaz clásica (egui) con la lógica separada y probada.
 
