@@ -42,14 +42,18 @@ pub(crate) fn stage(dest: &Path, force: bool) -> Result<(File, TempPath)> {
 
 /// `tempfile` crea los temporales con modo 0600. Un resultado publicado debe quedar con los
 /// permisos que daría `File::create` (0666 menos el umask), no con los de un archivo privado.
+#[cfg(unix)]
 fn builder() -> Builder<'static, 'static> {
+    use std::os::unix::fs::PermissionsExt;
     let mut b = Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        b.permissions(fs::Permissions::from_mode(0o666));
-    }
+    b.permissions(fs::Permissions::from_mode(0o666));
     b
+}
+
+/// En Windows los permisos se heredan de la carpeta de destino.
+#[cfg(not(unix))]
+fn builder() -> Builder<'static, 'static> {
+    Builder::new()
 }
 
 pub(crate) fn publish(tmp: TempPath, dest: &Path, force: bool) -> Result<()> {
