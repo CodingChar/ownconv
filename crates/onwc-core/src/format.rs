@@ -32,6 +32,12 @@ pub enum Format {
     Mov,
     Mkv,
     Webm,
+    Png,
+    Jpeg,
+    Gif,
+    Bmp,
+    Tiff,
+    Webp,
     Srt,
     Vtt,
     Ass,
@@ -66,6 +72,12 @@ impl Format {
         Format::Mov,
         Format::Mkv,
         Format::Webm,
+        Format::Png,
+        Format::Jpeg,
+        Format::Gif,
+        Format::Bmp,
+        Format::Tiff,
+        Format::Webp,
         Format::Srt,
         Format::Vtt,
         Format::Ass,
@@ -100,6 +112,12 @@ impl Format {
             Self::Mov => "MOV",
             Self::Mkv => "MKV",
             Self::Webm => "WebM",
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+            Self::Gif => "GIF",
+            Self::Bmp => "BMP",
+            Self::Tiff => "TIFF",
+            Self::Webp => "WebP",
             Self::Srt => "SRT",
             Self::Vtt => "VTT",
             Self::Ass => "ASS",
@@ -136,6 +154,12 @@ impl Format {
             Self::Mov => &["mov", "qt"],
             Self::Mkv => &["mkv", "mka"],
             Self::Webm => &["webm"],
+            Self::Png => &["png"],
+            Self::Jpeg => &["jpg", "jpeg", "jpe"],
+            Self::Gif => &["gif"],
+            Self::Bmp => &["bmp"],
+            Self::Tiff => &["tiff", "tif"],
+            Self::Webp => &["webp"],
             Self::Srt => &["srt"],
             Self::Vtt => &["vtt"],
             Self::Ass => &["ass", "ssa"],
@@ -166,6 +190,12 @@ impl Format {
                 | Self::Mov
                 | Self::Mkv
                 | Self::Webm
+                | Self::Png
+                | Self::Jpeg
+                | Self::Gif
+                | Self::Bmp
+                | Self::Tiff
+                | Self::Webp
         )
     }
 

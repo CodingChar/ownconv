@@ -13,6 +13,7 @@ onwc-codecs-office = { path = "../onwc-codecs-office" }
 onwc-codecs-pdf = { path = "../onwc-codecs-pdf" }
 onwc-codecs-subs = { path = "../onwc-codecs-subs" }
 onwc-codecs-audio = { path = "../onwc-codecs-audio" }
+onwc-codecs-image = { path = "../onwc-codecs-image" }
 
 [lints]
 workspace = true

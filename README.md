@@ -27,6 +27,8 @@ Conversiones disponibles (todas locales, en Rust puro):
 - Subtítulos: SRT, WebVTT y ASS/SSA entre sí y a TXT (se conservan negrita, cursiva y subrayado;
   se pierden posiciones, colores y efectos).
 
+- Imágenes: PNG, JPEG, GIF, BMP, TIFF y WebP entre sí y hacia PDF (una imagen por página; los JPEG van
+  sin recomprimir). JPEG y GIF avisan de sus pérdidas; WebP se escribe sin pérdida.
 - Video: MP4, MOV, MKV y WebM → audio (WAV, FLAC, AIFF): se extrae la primera pista de audio.
 - Audio: WAV, FLAC, AIFF, MP3, OGG Vorbis, AAC/M4A y ALAC se leen; WAV, FLAC y AIFF se escriben.
   Entre formatos sin pérdida el resultado es idéntico muestra a muestra (verificado contra ffmpeg).
