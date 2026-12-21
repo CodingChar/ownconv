@@ -1,8 +1,10 @@
 name: CI
 on:
   workflow_call:
+  # Con solo `tags-ignore`, GitHub no ejecutaría el flujo al subir ramas. Las etiquetas no
+  # coinciden con `branches`; el flujo de publicación llama a este mediante workflow_call.
   push:
-    tags-ignore: ["v*"]
+    branches: ["**"]
   pull_request:
 jobs:
   test:
