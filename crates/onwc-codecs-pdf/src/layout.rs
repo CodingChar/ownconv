@@ -736,7 +736,8 @@ mod tests {
         let sx = text.rfind("startxref\n").unwrap();
         let xref_off: usize = text[sx + 10..].lines().next().unwrap().parse().unwrap();
         assert!(pdf[xref_off..].starts_with(b"xref\n"));
-        let entries: Vec<&str> = text[xref_off..]
+        let tail = String::from_utf8_lossy(&pdf[xref_off..]).into_owned();
+        let entries: Vec<&str> = tail
             .lines()
             .skip(3)
             .take_while(|l| l.ends_with(" n "))
