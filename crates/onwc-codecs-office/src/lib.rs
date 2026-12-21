@@ -2,6 +2,7 @@
 //! común, y hojas de cálculo XLSX, XLS y ODS.
 pub mod docx_read;
 pub mod docx_write;
+pub mod legacy;
 pub mod model;
 pub mod odt_read;
 pub mod odt_write;
@@ -38,6 +39,8 @@ pub fn read_document(f: Format, input: &mut dyn BufRead) -> Result<Document> {
         Format::Rtf => rtf::read(&read_bytes(input)?),
         Format::Docx => docx_read::read(read_bytes(input)?)?,
         Format::Odt => odt_read::read(read_bytes(input)?)?,
+        Format::Doc => legacy::read_doc(read_bytes(input)?)?,
+        Format::Ppt => legacy::read_ppt(read_bytes(input)?)?,
         Format::Pptx => slides::read_pptx(read_bytes(input)?)?,
         Format::Odp => slides::read_odp(read_bytes(input)?)?,
         _ => return Err(Error::NoRoute { from: f, to: f }),
@@ -72,6 +75,8 @@ impl Converter for ViaModel {
     }
     fn loss(&self) -> Loss {
         match (self.from, self.to) {
+            (Format::Ppt, _) => Loss::Possible("solo se conserva el texto; se pierden imágenes, diseño y animaciones"),
+            (Format::Doc, _) => Loss::Possible("solo se conserva el texto, las tablas y los enlaces; se pierden estilos, imágenes y diseño"),
             (Format::Pptx | Format::Odp, _) => Loss::Possible("solo se conserva el texto, las listas y las tablas; se pierden imágenes, diseño y animaciones"),
             (Format::Docx | Format::Odt | Format::Rtf, Format::Txt) => {
                 Loss::Possible("se pierden el formato, los estilos y las imágenes")
@@ -121,7 +126,7 @@ pub fn register_all(r: &mut Registry) {
             r.register(sheets::TableToSheet { from: f, to });
         }
     }
-    for p in [Pptx, Odp] {
+    for p in [Pptx, Odp, Ppt, Doc] {
         for t in [Txt, Markdown, Html, Docx, Odt, Rtf] {
             r.register(ViaModel { from: p, to: t });
         }

@@ -20,6 +20,8 @@ pub enum Format {
     Pdf,
     Pptx,
     Odp,
+    Doc,
+    Ppt,
     Wav,
     Flac,
     Aiff,
@@ -52,6 +54,8 @@ impl Format {
         Format::Pdf,
         Format::Pptx,
         Format::Odp,
+        Format::Doc,
+        Format::Ppt,
         Format::Wav,
         Format::Flac,
         Format::Aiff,
@@ -84,6 +88,8 @@ impl Format {
             Self::Pdf => "PDF",
             Self::Pptx => "PPTX",
             Self::Odp => "ODP",
+            Self::Doc => "DOC",
+            Self::Ppt => "PPT",
             Self::Wav => "WAV",
             Self::Flac => "FLAC",
             Self::Aiff => "AIFF",
@@ -118,6 +124,8 @@ impl Format {
             Self::Pdf => &["pdf"],
             Self::Pptx => &["pptx", "pptm"],
             Self::Odp => &["odp"],
+            Self::Doc => &["doc", "dot"],
+            Self::Ppt => &["ppt", "pps"],
             Self::Wav => &["wav", "wave"],
             Self::Flac => &["flac"],
             Self::Aiff => &["aiff", "aif", "aifc"],
@@ -146,6 +154,8 @@ impl Format {
                 | Self::Pdf
                 | Self::Pptx
                 | Self::Odp
+                | Self::Doc
+                | Self::Ppt
                 | Self::Wav
                 | Self::Flac
                 | Self::Aiff

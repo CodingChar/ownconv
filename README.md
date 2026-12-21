@@ -14,6 +14,7 @@ Conversiones disponibles (todas locales, en Rust puro):
   TXT ↔ Markdown ↔ HTML, codificación (UTF-8, UTF-16, Windows-1252, ISO-8859-1, ASCII) y saltos de línea LF/CRLF.
 - Documentos: DOCX, ODT y RTF ↔ TXT, Markdown, HTML y entre sí, sobre un modelo común
   (títulos, párrafos, listas anidadas, citas, código, tablas, enlaces, negrita, cursiva).
+- DOC y PPT antiguos (solo lectura): texto, tablas y enlaces de DOC; texto de cada diapositiva de PPT.
 - Presentaciones: PPTX y ODP (solo lectura) → TXT, Markdown, HTML, RTF, DOCX, ODT y PDF. Se conservan títulos,
   listas con niveles, tablas y notas del orador; se pierden imágenes, diseño y animaciones.
 - Hojas de cálculo: XLSX, XLS (solo lectura), ODS ↔ CSV/TSV/HTML/JSON y entre sí; `--sheet` elige hoja,
@@ -26,11 +27,12 @@ Conversiones disponibles (todas locales, en Rust puro):
 - Subtítulos: SRT, WebVTT y ASS/SSA entre sí y a TXT (se conservan negrita, cursiva y subrayado;
   se pierden posiciones, colores y efectos).
 
+- Video: MP4, MOV, MKV y WebM → audio (WAV, FLAC, AIFF): se extrae la primera pista de audio.
 - Audio: WAV, FLAC, AIFF, MP3, OGG Vorbis, AAC/M4A y ALAC se leen; WAV, FLAC y AIFF se escriben.
   Entre formatos sin pérdida el resultado es idéntico muestra a muestra (verificado contra ffmpeg).
   WAV y AIFF se escriben en streaming; FLAC necesita las muestras en memoria (tope ≈ 1 GiB).
 
-Fuera de alcance por ahora (sin implementación en Rust puro): DOC y PPT antiguos, escribir presentaciones, OCR,
+Fuera de alcance por ahora (sin implementación en Rust puro): escribir presentaciones, OCR,
 imágenes, video, y escribir MP3/AAC/OGG/Opus/WMA (no hay codificadores en Rust puro de calidad suficiente;
 Opus y WMA tampoco se pueden leer). Quedan en la hoja de ruta; las conversiones sin ruta se informan como tal.
 

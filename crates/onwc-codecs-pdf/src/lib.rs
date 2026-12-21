@@ -188,6 +188,8 @@ pub fn register_all(r: &mut Registry) {
         Format::Odt,
         Format::Pptx,
         Format::Odp,
+        Format::Doc,
+        Format::Ppt,
     ] {
         r.register(DocToPdf { from: f });
     }

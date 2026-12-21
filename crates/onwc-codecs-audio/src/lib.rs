@@ -235,7 +235,10 @@ impl Converter for AudioConv {
         self.to
     }
     fn loss(&self) -> Loss {
-        if matches!(self.from, Format::Mp4 | Format::Mov | Format::Mkv | Format::Webm) {
+        if matches!(
+            self.from,
+            Format::Mp4 | Format::Mov | Format::Mkv | Format::Webm
+        ) {
             Loss::Possible("se extrae solo la primera pista de audio; el video se descarta y el audio, si tenía pérdida, no la recupera")
         } else if lossy_source(self.from) {
             Loss::Possible("el original ya tenía pérdida de calidad: el resultado no la recupera y ocupa mucho más")

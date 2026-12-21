@@ -6,7 +6,9 @@ use onwc_engine::registry;
 
 /// Bytes pseudoaleatorios deterministas.
 fn noise(seed: u64, n: usize) -> Vec<u8> {
-    let mut x = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    let mut x = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
     (0..n)
         .map(|_| {
             x ^= x << 13;
@@ -56,7 +58,9 @@ fn ninguna_ruta_directa_entra_en_panico_con_entradas_malas() {
             if from == to {
                 continue;
             }
-            let Ok(route) = reg.route(from, to) else { continue };
+            let Ok(route) = reg.route(from, to) else {
+                continue;
+            };
             rutas += 1;
             for (i, data) in inputs.iter().enumerate() {
                 let mut out = Vec::new();
