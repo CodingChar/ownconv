@@ -69,4 +69,64 @@ impl BatchPaths {
         }
         Ok(())
     }
+
+    /// Planifica varias salidas a la vez y devuelve un veredicto por cada una, en el mismo
+    /// orden. Solo falla la salida que coincide con una entrada del lote; si varias comparten
+    /// destino fallan todas, para que el resultado no dependa del orden de la lista.
+    /// Las salidas correctas quedan reservadas.
+    pub fn plan(&mut self, paths: &[PathBuf]) -> Vec<Result<()>> {
+        let keys: Vec<Result<PathBuf>> = paths.iter().map(|p| key(p)).collect();
+        let mut count = std::collections::HashMap::<&PathBuf, usize>::new();
+        for k in keys.iter().flatten() {
+            *count.entry(k).or_default() += 1;
+        }
+        paths
+            .iter()
+            .zip(&keys)
+            .map(|(path, k)| {
+                let k = k.as_ref().map_err(|e| Error::Invalid(e.to_string()))?;
+                if self.inputs.contains(k) {
+                    return Err(Error::Invalid(format!(
+                        "{}: la salida coincide con una entrada del lote",
+                        path.display()
+                    )));
+                }
+                if count[k] > 1 || self.outputs.contains(k) {
+                    return Err(Error::Invalid(format!(
+                        "{}: dos trabajos tienen la misma salida",
+                        path.display()
+                    )));
+                }
+                self.outputs.insert(k.clone());
+                Ok(())
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_falla_solo_donde_hay_conflicto_y_no_depende_del_orden() {
+        let d = tempfile::tempdir().unwrap();
+        let p = |n: &str| d.path().join(n);
+        fs::write(p("entrada.zip"), "x").unwrap();
+        let mut paths = BatchPaths::new([p("entrada.zip").as_path()].into_iter()).unwrap();
+        let verdicts = paths.plan(&[
+            p("libre.txt"),
+            p("doble.pdf"),
+            p("entrada.zip"),
+            p("doble.pdf"),
+            p("otra.txt"),
+        ]);
+        let ok: Vec<bool> = verdicts.iter().map(Result::is_ok).collect();
+        assert_eq!(ok, [true, false, false, false, true]);
+        let msg = |i: usize| verdicts[i].as_ref().unwrap_err().to_string();
+        assert!(msg(1).contains("misma salida") && msg(3).contains("misma salida"));
+        assert!(msg(2).contains("entrada del lote"));
+        // Una salida ya reservada no se concede otra vez.
+        assert!(paths.plan(&[p("libre.txt")])[0].is_err());
+    }
 }

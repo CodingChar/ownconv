@@ -42,7 +42,7 @@ pub fn targets(reg: &Registry, from: Format) -> Vec<Format> {
 pub fn sniff(path: &Path) -> Option<Format> {
     use std::io::Read;
     let mut f = File::open(path).ok()?;
-    let mut head = [0u8; 16];
+    let mut head = [0u8; 32];
     let n = f.read(&mut head).ok()?;
     let h = &head[..n];
     let by_ext = Format::from_path(path);

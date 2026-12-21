@@ -5,7 +5,7 @@ use std::{
     io,
     path::Path,
 };
-use tempfile::{NamedTempFile, TempPath};
+use tempfile::{Builder, TempPath};
 
 pub(crate) fn parent(path: &Path) -> &Path {
     path.parent()
@@ -37,7 +37,19 @@ pub(crate) fn stage(dest: &Path, force: bool) -> Result<(File, TempPath)> {
         _ => {}
     }
     fs::create_dir_all(parent(dest))?;
-    Ok(NamedTempFile::new_in(parent(dest))?.into_parts())
+    Ok(builder().tempfile_in(parent(dest))?.into_parts())
+}
+
+/// `tempfile` crea los temporales con modo 0600. Un resultado publicado debe quedar con los
+/// permisos que daría `File::create` (0666 menos el umask), no con los de un archivo privado.
+fn builder() -> Builder<'static, 'static> {
+    let mut b = Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        b.permissions(fs::Permissions::from_mode(0o666));
+    }
+    b
 }
 
 pub(crate) fn publish(tmp: TempPath, dest: &Path, force: bool) -> Result<()> {
@@ -70,5 +82,25 @@ mod tests {
         assert!(publish(b, &out, false).is_err());
         assert_eq!(fs::read_to_string(out).unwrap(), "primero");
         assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn el_resultado_publicado_hereda_el_umask_y_no_queda_privado() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        let (_, t) = stage(&out, false).unwrap();
+        let bits = fs::metadata(&t).unwrap().permissions().mode() & 0o777;
+        publish(t, &out, false).unwrap();
+        // Sin conocer el umask del entorno: nunca más restrictivo que `File::create`.
+        let reference = d.path().join("ref");
+        fs::File::create(&reference).unwrap();
+        let expected = fs::metadata(&reference).unwrap().permissions().mode() & 0o777;
+        assert_eq!(bits, expected);
+        assert_eq!(
+            fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+            expected
+        );
     }
 }

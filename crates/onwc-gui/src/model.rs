@@ -644,28 +644,35 @@ impl Model {
                     w();
                 }
             };
-            let plan = (|| -> Result<Vec<PathBuf>, Error> {
-                let mut paths =
-                    onwc_engine::batch::BatchPaths::new(jobs.iter().map(|j| j.1.as_path()))?;
-                jobs.iter()
-                    .map(|(_, input, _, to)| {
-                        let dest = job_output(input, *to, out_dir.as_deref());
-                        paths.reserve(&dest)?;
-                        Ok(dest)
-                    })
-                    .collect()
-            })();
-            let outputs = match plan {
-                Ok(outputs) => outputs,
-                Err(e) => {
-                    for (i, ..) in jobs {
-                        let _ = tx.send((i, Status::Failed(Failure::from_error(&e))));
+            // Cada trabajo se planifica por separado: solo fallan los que chocan con una
+            // entrada del lote o entre sí; los demás se convierten con normalidad.
+            let dests: Vec<PathBuf> = jobs
+                .iter()
+                .map(|(_, input, _, to)| job_output(input, *to, out_dir.as_deref()))
+                .collect();
+            let verdicts =
+                match onwc_engine::batch::BatchPaths::new(jobs.iter().map(|j| j.1.as_path())) {
+                    Ok(mut paths) => paths.plan(&dests),
+                    Err(e) => dests
+                        .iter()
+                        .map(|_| Err(Error::Invalid(e.to_string())))
+                        .collect(),
+                };
+            let mut outputs = Vec::new();
+            let mut ready = Vec::new();
+            for (job, (dest, verdict)) in jobs.into_iter().zip(dests.into_iter().zip(verdicts)) {
+                match verdict {
+                    Ok(()) => {
+                        ready.push(job);
+                        outputs.push(dest);
                     }
-                    drop(tx);
-                    wake();
-                    return;
+                    Err(e) => {
+                        let _ = tx.send((job.0, Status::Failed(Failure::from_error(&e))));
+                    }
                 }
-            };
+            }
+            wake();
+            let jobs = ready;
             for ((i, input, from, to), dest) in jobs.into_iter().zip(outputs) {
                 if cancel.load(Ordering::Relaxed) {
                     let _ = tx.send((i, Status::Cancelled));
@@ -839,6 +846,70 @@ mod tests {
             .iter()
             .all(|it| matches!(it.status, Status::Failed(_))));
         assert!(!d.join("x.pdf").exists());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn una_colision_solo_falla_los_trabajos_implicados() {
+        let d = tmp("colision-parcial");
+        fs::write(d.join("x.md"), "hola").unwrap();
+        fs::write(d.join("x.txt"), "otro").unwrap();
+        fs::write(d.join("libre.md"), "# libre\n").unwrap();
+        let mut m = Model::new(onwc_engine::registry());
+        m.add([d.join("x.md"), d.join("x.txt"), d.join("libre.md")]);
+        m.set_target(&[0, 1, 2], Format::Html);
+        m.start(&[0, 1, 2]);
+        wait(&mut m);
+        assert!(
+            matches!(&m.items[0].status, Status::Failed(f) if f.message.contains("misma salida"))
+        );
+        assert!(
+            matches!(&m.items[1].status, Status::Failed(f) if f.message.contains("misma salida"))
+        );
+        assert!(done(&m, 2), "{:?}", m.items[2].status);
+        assert!(d.join("libre.html").exists() && !d.join("x.html").exists());
+        assert_eq!(m.summary(), "1 convertido(s), 2 con error");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn una_salida_igual_a_una_entrada_no_arrastra_al_resto() {
+        let d = tmp("salida-es-entrada");
+        fs::create_dir_all(d.join("carpeta")).unwrap();
+        fs::write(d.join("carpeta/a.txt"), "a").unwrap();
+        fs::write(d.join("notas.md"), "# notas\n").unwrap();
+        // Primero se crea un ZIP real junto a la carpeta.
+        let mut m = Model::new(onwc_engine::registry());
+        m.add([d.join("carpeta")]);
+        m.start(&[0]);
+        wait(&mut m);
+        assert!(done(&m, 0));
+        let zip = fs::read(d.join("carpeta.zip")).unwrap();
+        // Ahora la carpeta y su ZIP van juntos: la carpeta produciría el ZIP de entrada.
+        let mut m = Model::new(onwc_engine::registry());
+        m.overwrite = true;
+        m.add([d.join("carpeta"), d.join("carpeta.zip"), d.join("notas.md")]);
+        m.set_target(&[2], Format::Html);
+        m.start(&[0, 1, 2]);
+        wait(&mut m);
+        assert!(
+            matches!(&m.items[0].status, Status::Failed(f) if f.message.contains("entrada del lote")),
+            "{:?}",
+            m.items[0].status
+        );
+        assert_eq!(
+            fs::read(d.join("carpeta.zip")).unwrap(),
+            zip,
+            "la entrada no se pisa"
+        );
+        // Extraer el ZIP produciría la carpeta de entrada: también se rechaza.
+        assert!(
+            matches!(&m.items[1].status, Status::Failed(f) if f.message.contains("entrada del lote")),
+            "{:?}",
+            m.items[1].status
+        );
+        assert_eq!(fs::read(d.join("carpeta/a.txt")).unwrap(), b"a");
+        assert!(done(&m, 2) && d.join("notas.html").exists());
         fs::remove_dir_all(d).unwrap();
     }
 

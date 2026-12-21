@@ -58,12 +58,28 @@ fn image_format(f: Format) -> Option<ImageFormat> {
 }
 
 /// Reconoce únicamente las firmas que tienen un códec registrado.
+///
+/// Se necesitan al menos 18 bytes para validar una cabecera BMP: la firma `BM` por sí sola
+/// (2 bytes) también la tienen textos corrientes como «BMI de la semana…».
 pub fn sniff(header: &[u8]) -> Option<Format> {
     let found = image::guess_format(header).ok()?;
+    if found == ImageFormat::Bmp && !bmp_header_plausible(header) {
+        return None;
+    }
     Format::ALL
         .iter()
         .copied()
         .find(|&f| image_format(f) == Some(found))
+}
+
+/// Comprueba la cabecera de archivo BMP: los 4 bytes reservados (6..10) valen cero y el
+/// tamaño de la cabecera DIB (14..18) es uno de los definidos (CORE, INFO, V2–V5, OS/2 v2).
+fn bmp_header_plausible(h: &[u8]) -> bool {
+    let Some(dib) = h.get(14..18) else {
+        return false;
+    };
+    let size = u32::from_le_bytes([dib[0], dib[1], dib[2], dib[3]]);
+    h.get(6..10) == Some(&[0, 0, 0, 0]) && matches!(size, 12 | 16 | 40 | 52 | 56 | 64 | 108 | 124)
 }
 
 fn read_all(input: &mut dyn BufRead) -> Result<Vec<u8>> {

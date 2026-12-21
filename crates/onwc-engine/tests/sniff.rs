@@ -1,5 +1,5 @@
 use onwc_core::{Format, Options};
-use onwc_engine::{convert_file, detect, registry, Request};
+use onwc_engine::{convert_file, detect, registry, sniff, Request};
 use std::{fs, path::PathBuf};
 
 fn tmp(name: &str) -> PathBuf {
@@ -96,7 +96,10 @@ fn firmas_de_imagen_sin_extension_y_con_extension_erronea() {
         (Format::Png, b"\x89PNG\r\n\x1a\n".as_slice()),
         (Format::Jpeg, b"\xff\xd8\xff"),
         (Format::Gif, b"GIF89a"),
-        (Format::Bmp, b"BM"),
+        (
+            Format::Bmp,
+            b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0".as_slice(),
+        ),
         (Format::Tiff, b"II*\0"),
         (Format::Webp, b"RIFF1234WEBP"),
     ] {
@@ -105,5 +108,21 @@ fn firmas_de_imagen_sin_extension_y_con_extension_erronea() {
             fs::write(&path, bytes).unwrap();
             assert_eq!(detect(&path), Some(f));
         }
+    }
+}
+
+#[test]
+fn un_texto_que_empieza_por_bm_no_es_un_bmp() {
+    let d = tempfile::tempdir().unwrap();
+    for (name, bytes) in [
+        ("notas.txt", b"BMI de la semana: 22\n".as_slice()),
+        ("corto.txt", b"BM"),
+        ("bmw.md", b"BMW 320d, revisi\xc3\xb3n pendiente\n"),
+        ("tabla.csv", b"BM,fecha\n1,2\n"),
+    ] {
+        let path = d.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(sniff(&path), None, "{name}");
+        assert_eq!(detect(&path), Format::from_path(&path), "{name}");
     }
 }

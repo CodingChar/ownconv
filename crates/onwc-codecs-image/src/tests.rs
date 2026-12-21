@@ -203,3 +203,21 @@ fn las_opciones_se_declaran_por_destino() {
         "{e}"
     );
 }
+
+#[test]
+fn el_sniff_reconoce_bmp_reales_y_rechaza_textos_con_bm() {
+    let png = png_of(&sample(7, 5, 255));
+    let bmp = convert(Format::Png, Format::Bmp, &png).unwrap();
+    assert_eq!(sniff(&bmp[..32.min(bmp.len())]), Some(Format::Bmp));
+    for ok in [&png[..], &convert(Format::Png, Format::Tiff, &png).unwrap()] {
+        assert!(sniff(&ok[..16]).is_some());
+    }
+    for texto in [
+        b"BMI de la semana: 22\n".as_slice(),
+        b"BM",
+        b"BM,fecha,valor\n1,2,3\n",
+        b"BMW 320d, revision pendiente",
+    ] {
+        assert_eq!(sniff(texto), None, "{:?}", String::from_utf8_lossy(texto));
+    }
+}

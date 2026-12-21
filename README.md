@@ -81,6 +81,10 @@ CSV→TSV de 79 MB en 0,3 s con 7 MB. Leer XLSX grande sí carga la hoja en memo
 Si convierte un texto a su propio formato sin indicar una salida, se añade `-convertido` al nombre.
 Por ejemplo, `onwc convert notas.txt --to txt --eol lf` escribe `notas-convertido.txt`.
 La CLI y la interfaz gráfica detectan los destinos duplicados de un lote incluso con reemplazo activado.
+La CLI rechaza el lote entero antes de empezar (código 2); la interfaz solo marca como fallidos los trabajos
+que chocan entre sí o con una entrada, y convierte los demás.
+Los archivos creados tienen los permisos habituales (según `umask`), no los de un archivo privado.
+Un texto que empieza por «BM» no se confunde con un BMP: la firma se valida con la cabecera completa.
 Cada archivo se publica por separado. Si falla un archivo del lote, las conversiones ya terminadas se conservan.
 
 `--all-sheets` abre el libro una vez y escribe un CSV o TSV por hoja. Si indica `-o`, debe ser una
