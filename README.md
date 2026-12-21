@@ -129,18 +129,25 @@ solo una parte de la lista y cada uno a un formato distinto:
   al terminar, un resumen con el color del resultado; el título de la ventana también lo refleja.
 - Un PDF escaneado (sin texto) falla con cualquier formato de salida, y la interfaz lo explica: hace falta OCR, que
   aún no existe.
+- **Archivos comprimidos y carpetas** van en la misma lista. Un ZIP, 7z, TAR o TAR.GZ… ofrece «Extraer» (a una
+  carpeta junto al archivo, o a la carpeta de salida elegida) y convertirse a otro contenedor; una carpeta
+  (botón «Comprimir carpeta…» o arrastrada) se comprime a ZIP, 7z, TAR.GZ, TAR.XZ, TAR.ZST, TAR.BZ2 o TAR; una
+  capa suelta como `notas.csv.gz` se descomprime o se convierte lo de dentro. Para archivos protegidos, y para
+  cifrar los ZIP y 7z que se creen, escriba la contraseña en Opciones («Contraseña de archivos»; no se guarda).
+  «Cancelar» detiene también un archivo grande a medias, sin dejar restos.
 - Copiar deja los archivos en el portapapeles del sistema para pegarlos en el explorador. Cortar los saca de la
   lista y los deja en el portapapeles, pero no mueve ni borra nada del disco. Renombrar nunca pisa un archivo
   existente.
 
 ## Menú contextual
 
-`onwc shell install` actúa solo sobre el usuario actual, sin permisos de administrador.
-En Linux instala la entrada para los gestores detectados (Dolphin, Nautilus, Caja, Nemo, Thunar;
-`--all` para todos). En Windows escribe claves en `HKCU\Software\Classes\SystemFileAssociations`
-mediante `reg.exe` (en Windows 11 aparece en «Mostrar más opciones»). La entrada abre
-`onwc-gui` con el archivo ya cargado. El código de Windows solo está probado como generación
-de texto; no se ha podido ejecutar en una máquina Windows.
+`onwc shell install` actúa solo sobre el usuario actual, sin permisos de administrador. Añade dos entradas:
+**«Extraer con OwnConv…»** en archivos (documentos y archivos comprimidos) y **«Comprimir con OwnConv…»** en
+carpetas. En Linux se instalan para los gestores detectados (Dolphin, Nautilus, Caja, Nemo, Thunar; `--all`
+para todos). En Windows escriben claves en `HKCU\Software\Classes` (`SystemFileAssociations` para cada
+extensión y `Directory` para carpetas) mediante `reg.exe`; en Windows 11 aparecen en «Mostrar más opciones».
+Las entradas abren `onwc-gui` con lo elegido ya cargado. El código de Windows solo está probado como
+generación de texto; no se ha podido ejecutar en una máquina Windows.
 
 ## Instalación en Linux
 

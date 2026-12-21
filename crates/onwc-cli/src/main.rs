@@ -7,7 +7,7 @@ use onwc_core::{
 };
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, BufWriter, Cursor, Read, Write},
+    io::{self, BufRead, BufReader, BufWriter, Cursor, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::atomic::{AtomicUsize, Ordering},
@@ -48,7 +48,7 @@ struct PackArgs {
 /// la lista de procesos): se pide en la terminal sin mostrarla, o se lee de un archivo.
 #[derive(clap::Args, Clone)]
 struct PasswordArgs {
-    /// Pide la contraseña en la terminal (sin mostrarla).
+    /// Pide la contraseña en la terminal (sin mostrarla); sin terminal, la lee de la entrada estándar.
     #[arg(long)]
     password: bool,
     /// Lee la contraseña de la primera línea de un archivo.
@@ -109,10 +109,18 @@ fn read_password(a: &PasswordArgs, confirm: bool) -> Result<Option<String>, Erro
     if !a.password {
         return Ok(None);
     }
+    // Sin terminal (una tubería, un script, la integración continua) no se puede preguntar: se lee
+    // la primera línea de la entrada estándar en vez de quedarse esperando.
+    if !io::stdin().is_terminal() {
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line)?;
+        let p = line.trim_end_matches(['\r', '\n']).to_string();
+        return Ok(Some(p).filter(|p| !p.is_empty()));
+    }
     let ask = |msg: &str| {
         rpassword::prompt_password(msg).map_err(|e| {
             Error::Invalid(format!(
-                "no se pudo leer la contraseña ({e}); sin terminal use --password-file"
+                "no se pudo leer la contraseña ({e}); use --password-file"
             ))
         })
     };

@@ -6,7 +6,10 @@ use std::{
 };
 
 fn onwc() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_onwc"))
+    let mut c = Command::new(env!("CARGO_BIN_EXE_onwc"));
+    // Nada de lo que se prueba debe poder quedarse esperando una respuesta en una terminal.
+    c.stdin(std::process::Stdio::null());
+    c
 }
 
 fn tmpdir(name: &str) -> PathBuf {
@@ -231,13 +234,58 @@ fn zip_con_contrasena_desde_archivo() {
         .unwrap();
     assert!(!o.status.success() && err(&o).contains(".zip") && err(&o).contains(".7z"));
     let o = onwc()
-        .args(["pack", "--password", "abc", "-o", "x.zip", "a"])
+        .args(["pack", "--password=abc", "-o", "x.zip", "a"])
+        .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
     assert!(
         !o.status.success(),
         "una contraseña como argumento debe rechazarse"
     );
+}
+
+#[test]
+fn la_contrasena_se_lee_de_la_entrada_estandar_si_no_hay_terminal() {
+    use std::{io::Write, process::Stdio};
+    let d = tmpdir("stdin");
+    let p = project(&d);
+    let a = d.join("c.7z");
+    let mut child = onwc()
+        .args(["pack", "-q", "--password", "-o"])
+        .arg(&a)
+        .arg(&p)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"desde-tuberia\n")
+        .unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    fs::write(d.join("k"), "desde-tuberia").unwrap();
+    let o = onwc()
+        .args(["unpack", "-q", "--password-file"])
+        .arg(d.join("k"))
+        .arg("-o")
+        .arg(d.join("x"))
+        .arg(&a)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(fs::read(d.join("x/proyecto/a.txt")).unwrap(), b"hola\n");
+    // Sin la contraseña no se abre: el contenido no quedó en claro.
+    let o = onwc()
+        .args(["test"])
+        .arg(&a)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
 }
 
 fn raw_tar(entries: &[(&str, u8, &str, &[u8])]) -> Vec<u8> {

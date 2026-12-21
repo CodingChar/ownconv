@@ -1,5 +1,5 @@
-//! Integración con el explorador de archivos: entrada «Extraer con OwnConv…» en el
-//! menú contextual. Todo es por usuario, sin permisos de administrador, y se puede quitar.
+//! Integración con el explorador de archivos: «Extraer con OwnConv…» en archivos y
+//! «Comprimir con OwnConv…» en carpetas, en el menú contextual. Todo es por usuario, sin permisos de administrador, y se puede quitar.
 //!
 //! - Linux: Dolphin (servicemenu), Nautilus y Caja (scripts), Nemo (acción) y Thunar (acción personalizada).
 //! - Windows: claves bajo `HKCU\Software\Classes\SystemFileAssociations` (menú clásico;
@@ -11,6 +11,13 @@ use std::{
 };
 
 pub const LABEL: &str = "Extraer con OwnConv…";
+/// Entrada para carpetas: la interfaz las recibe como elementos para comprimir.
+pub const PACK_LABEL: &str = "Comprimir con OwnConv…";
+
+/// Extensiones de archivos comprimidos: también llevan la entrada en Windows.
+const ARCHIVE_EXTENSIONS: &[&str] = &[
+    "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "zst", "tzst",
+];
 const MARK: &str = "onwc";
 
 fn io(e: std::io::Error, what: &Path) -> Error {
@@ -18,10 +25,16 @@ fn io(e: std::io::Error, what: &Path) -> Error {
 }
 
 fn all_extensions() -> Vec<&'static str> {
-    Format::ALL
+    let mut v: Vec<&str> = Format::ALL
         .iter()
         .flat_map(|f| f.extensions().iter().copied())
-        .collect()
+        .collect();
+    for e in ARCHIVE_EXTENSIONS {
+        if !v.contains(e) {
+            v.push(e);
+        }
+    }
+    v
 }
 
 // -------------------------------------------------------------------- Linux
@@ -51,6 +64,23 @@ pub fn dolphin_desktop(gui: &str) -> String {
     )
 }
 
+/// Servicio de Dolphin para carpetas.
+pub fn dolphin_pack_desktop(gui: &str) -> String {
+    format!(
+        "[Desktop Entry]\nType=Service\nMimeType=inode/directory;\nActions=onwcPack;\nX-KDE-Priority=TopLevel\n\n\
+         [Desktop Action onwcPack]\nName={PACK_LABEL}\nIcon=archive-insert\nExec={} %F\n",
+        exec_quote(gui)
+    )
+}
+
+/// Acción de Nemo solo para carpetas.
+pub fn nemo_pack_action(gui: &str) -> String {
+    format!(
+        "[Nemo Action]\nName={PACK_LABEL}\nComment=Comprimir con OwnConv\nExec={} %F\nIcon-Name=archive-insert\nSelection=NotNone\nExtensions=dir;\n",
+        exec_quote(gui)
+    )
+}
+
 pub fn nemo_action(gui: &str) -> String {
     format!(
         "[Nemo Action]\nName={LABEL}\nComment=Convertir con OwnConv\nExec={} %F\nIcon-Name=document-save-as\nSelection=NotNone\nExtensions=any;\n",
@@ -70,9 +100,13 @@ fn thunar_block(gui: &str) -> String {
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
-    format!(
+    let files = format!(
         "<action>\n\t<icon>document-save-as</icon>\n\t<name>{LABEL}</name>\n\t<unique-id>1700000000000000-1-{MARK}</unique-id>\n\t<command>\"{cmd}\" %F</command>\n\t<description>Convertir con OwnConv</description>\n\t<patterns>*</patterns>\n\t<other-files/>\n\t<text-files/>\n\t<image-files/>\n\t<audio-files/>\n\t<video-files/>\n</action>\n"
-    )
+    );
+    let dirs = format!(
+        "<action>\n\t<icon>archive-insert</icon>\n\t<name>{PACK_LABEL}</name>\n\t<unique-id>1700000000000001-2-{MARK}</unique-id>\n\t<command>\"{cmd}\" %F</command>\n\t<description>Comprimir con OwnConv</description>\n\t<patterns>*</patterns>\n\t<directories/>\n</action>\n"
+    );
+    files + &dirs
 }
 
 pub fn thunar_add(existing: Option<&str>, gui: &str) -> String {
@@ -111,9 +145,13 @@ pub fn thunar_remove(xml: &str) -> String {
 
 pub struct LinuxPaths {
     pub dolphin: PathBuf,
+    pub dolphin_pack: PathBuf,
     pub nautilus: PathBuf,
+    pub nautilus_pack: PathBuf,
     pub caja: PathBuf,
+    pub caja_pack: PathBuf,
     pub nemo: PathBuf,
+    pub nemo_pack: PathBuf,
     pub thunar: PathBuf,
 }
 
@@ -122,9 +160,13 @@ impl LinuxPaths {
         let share = home.join(".local/share");
         Self {
             dolphin: share.join("kio/servicemenus/onwc.desktop"),
+            dolphin_pack: share.join("kio/servicemenus/onwc-pack.desktop"),
             nautilus: share.join("nautilus/scripts").join(LABEL),
+            nautilus_pack: share.join("nautilus/scripts").join(PACK_LABEL),
             caja: home.join(".config/caja/scripts").join(LABEL),
+            caja_pack: home.join(".config/caja/scripts").join(PACK_LABEL),
             nemo: share.join("nemo/actions/onwc.nemo_action"),
+            nemo_pack: share.join("nemo/actions/onwc-pack.nemo_action"),
             thunar: home.join(".config/Thunar/uca.xml"),
         }
     }
@@ -151,20 +193,32 @@ pub fn install_linux(home: &Path, gui: &Path, managers: &[&str]) -> Result<Vec<P
         .ok_or_else(|| Error::Invalid("la ruta del programa no es UTF-8".into()))?;
     let p = LinuxPaths::new(home);
     let mut done = Vec::new();
+    let mut put = |path: &Path, content: String, exec: bool| -> Result<()> {
+        write_file(path, &content, exec)?;
+        done.push(path.to_path_buf());
+        Ok(())
+    };
     for m in managers {
         match *m {
-            "dolphin" => write_file(&p.dolphin, &dolphin_desktop(gui), false)
-                .map(|_| done.push(p.dolphin.clone()))?,
-            "nautilus" => write_file(&p.nautilus, &script(gui), true)
-                .map(|_| done.push(p.nautilus.clone()))?,
-            "caja" => write_file(&p.caja, &script(gui), true).map(|_| done.push(p.caja.clone()))?,
+            "dolphin" => {
+                put(&p.dolphin, dolphin_desktop(gui), false)?;
+                put(&p.dolphin_pack, dolphin_pack_desktop(gui), false)?;
+            }
+            "nautilus" => {
+                put(&p.nautilus, script(gui), true)?;
+                put(&p.nautilus_pack, script(gui), true)?;
+            }
+            "caja" => {
+                put(&p.caja, script(gui), true)?;
+                put(&p.caja_pack, script(gui), true)?;
+            }
             "nemo" => {
-                write_file(&p.nemo, &nemo_action(gui), false).map(|_| done.push(p.nemo.clone()))?
+                put(&p.nemo, nemo_action(gui), false)?;
+                put(&p.nemo_pack, nemo_pack_action(gui), false)?;
             }
             "thunar" => {
                 let old = fs::read_to_string(&p.thunar).ok();
-                write_file(&p.thunar, &thunar_add(old.as_deref(), gui), false)?;
-                done.push(p.thunar.clone());
+                put(&p.thunar, thunar_add(old.as_deref(), gui), false)?;
             }
             other => {
                 return Err(Error::Invalid(format!(
@@ -180,7 +234,16 @@ pub fn install_linux(home: &Path, gui: &Path, managers: &[&str]) -> Result<Vec<P
 pub fn uninstall_linux(home: &Path) -> Result<Vec<PathBuf>> {
     let p = LinuxPaths::new(home);
     let mut gone = Vec::new();
-    for f in [&p.dolphin, &p.nautilus, &p.caja, &p.nemo] {
+    for f in [
+        &p.dolphin,
+        &p.dolphin_pack,
+        &p.nautilus,
+        &p.nautilus_pack,
+        &p.caja,
+        &p.caja_pack,
+        &p.nemo,
+        &p.nemo_pack,
+    ] {
         if f.exists() {
             fs::remove_file(f).map_err(|e| io(e, f))?;
             gone.push(f.clone());
@@ -218,7 +281,8 @@ fn reg_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// Contenido de un archivo .reg que añade (o quita) la entrada para cada extensión.
+/// Contenido de un archivo .reg que añade (o quita) la entrada para cada extensión y, para las
+/// carpetas, «Comprimir con OwnConv…».
 pub fn windows_reg(gui: &str, exts: &[&str], install: bool) -> String {
     let mut s = String::from("Windows Registry Editor Version 5.00\r\n\r\n");
     for e in exts {
@@ -234,6 +298,16 @@ pub fn windows_reg(gui: &str, exts: &[&str], install: bool) -> String {
         } else {
             s.push_str(&format!("[-{key}]\r\n\r\n"));
         }
+    }
+    let dir = "HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\OwnConv";
+    if install {
+        s.push_str(&format!(
+            "[{dir}]\r\n@=\"{PACK_LABEL}\"\r\n\"Icon\"=\"{},0\"\r\n\"MultiSelectModel\"=\"Single\"\r\n\r\n[{dir}\\command]\r\n@=\"\\\"{}\\\" \\\"%1\\\"\"\r\n\r\n",
+            reg_escape(gui),
+            reg_escape(gui)
+        ));
+    } else {
+        s.push_str(&format!("[-{dir}]\r\n\r\n"));
     }
     s
 }
@@ -342,6 +416,11 @@ mod tests {
         assert!(d.contains("Name=Extraer con OwnConv…"));
         assert_eq!(script("/a/it's/gui"), "#!/bin/sh\n# Instalado por OwnConv (onwc shell install)\nexec '/a/it'\\''s/gui' \"$@\"\n");
         assert!(nemo_action("/x/gui").contains("Exec=\"/x/gui\" %F"));
+        let dp = dolphin_pack_desktop("/x/gui");
+        assert!(
+            dp.contains("MimeType=inode/directory;") && dp.contains("Name=Comprimir con OwnConv…")
+        );
+        assert!(nemo_pack_action("/x/gui").contains("Extensions=dir;"));
     }
 
     #[test]
@@ -349,12 +428,13 @@ mod tests {
         let ajeno = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<actions>\n<action>\n\t<name>Otra</name>\n\t<unique-id>123-1</unique-id>\n</action>\n</actions>\n";
         let con = thunar_add(Some(ajeno), "/x/onwc-gui");
         assert!(con.contains("Extraer con OwnConv") && con.contains("<name>Otra</name>"));
+        assert!(con.contains("Comprimir con OwnConv") && con.contains("<directories/>"));
         // Reinstalar no duplica.
         assert_eq!(
             thunar_add(Some(&con), "/x/onwc-gui")
                 .matches("-onwc</unique-id>")
                 .count(),
-            1
+            2
         );
         assert_eq!(thunar_remove(&con), ajeno);
         assert!(thunar_add(None, "/x/g").contains("<actions>"));
@@ -372,7 +452,12 @@ mod tests {
         assert!(
             r.contains("@=\"\\\"C:\\\\Program Files\\\\OwnConv\\\\onwc-gui.exe\\\" \\\"%1\\\"\"")
         );
+        assert!(r.contains(
+            "[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\OwnConv\\command]"
+        ));
+        assert!(r.contains("@=\"Comprimir con OwnConv…\""));
         let q = windows_reg("", &["pdf"], false);
+        assert!(q.contains("[-HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\OwnConv]"));
         assert!(q.contains(
             "[-HKEY_CURRENT_USER\\Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\OwnConv]"
         ));
@@ -391,7 +476,7 @@ mod tests {
             &["dolphin", "nautilus", "nemo", "thunar", "caja"],
         )
         .unwrap();
-        assert_eq!(files.len(), 5);
+        assert_eq!(files.len(), 9, "dos entradas por gestor, salvo Thunar");
         let p = LinuxPaths::new(&home);
         assert!(fs::read_to_string(&p.dolphin).unwrap().contains("onwc-gui"));
         #[cfg(unix)]
@@ -402,8 +487,8 @@ mod tests {
                 0o111
             );
         }
-        assert_eq!(uninstall_linux(&home).unwrap().len(), 5);
-        assert!(!p.dolphin.exists() && !p.nemo.exists());
+        assert_eq!(uninstall_linux(&home).unwrap().len(), 9);
+        assert!(!p.dolphin.exists() && !p.nemo.exists() && !p.dolphin_pack.exists());
         assert!(!fs::read_to_string(&p.thunar).unwrap().contains("OwnConv"));
         assert!(install_linux(&home, gui, &["raro"]).is_err());
         fs::remove_dir_all(home).unwrap();

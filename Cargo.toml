@@ -18,7 +18,8 @@ codegen-units = 1
 strip = true
 opt-level = "s"
 
-# Los compresores en modo desarrollo (pruebas) son lentos sin optimizar: se compilan optimizados.
+# Los compresores y el cifrado (derivación de claves de ZIP y 7z: cientos de miles de rondas de
+# hash) son muy lentos sin optimizar en las pruebas: se compilan optimizados.
 [profile.dev.package.lzma-rust2]
 opt-level = 3
 [profile.dev.package.ruzstd]
@@ -28,4 +29,28 @@ opt-level = 3
 [profile.dev.package.libbz2-rs-sys]
 opt-level = 3
 [profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.sha1]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.cbc]
+opt-level = 3
+[profile.dev.package.cipher]
+opt-level = 3
+[profile.dev.package.digest]
+opt-level = 3
+[profile.dev.package.sevenz-rust2]
+opt-level = 3
+[profile.dev.package.ppmd-rust]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.zip]
 opt-level = 3
