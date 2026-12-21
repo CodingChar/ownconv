@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 onwc-core = { path = "../onwc-core" }
+onwc-codecs-text = { path = "../onwc-codecs-text" }
 clap = { version = "4", features = ["derive"] }
 
 [lints]

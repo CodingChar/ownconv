@@ -1,0 +1,95 @@
+use crate::error::Error;
+use std::{fmt, path::Path, str::FromStr};
+
+/// Formatos conocidos. Crece con cada familia de códecs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Format {
+    Txt,
+    Markdown,
+    Html,
+    Csv,
+    Tsv,
+    Json,
+}
+
+impl Format {
+    pub const ALL: &'static [Format] = &[
+        Format::Txt,
+        Format::Markdown,
+        Format::Html,
+        Format::Csv,
+        Format::Tsv,
+        Format::Json,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Txt => "TXT",
+            Self::Markdown => "Markdown",
+            Self::Html => "HTML",
+            Self::Csv => "CSV",
+            Self::Tsv => "TSV",
+            Self::Json => "JSON",
+        }
+    }
+
+    /// Extensiones reconocidas; la primera es la canónica al escribir.
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Txt => &["txt", "text", "log"],
+            Self::Markdown => &["md", "markdown"],
+            Self::Html => &["html", "htm"],
+            Self::Csv => &["csv"],
+            Self::Tsv => &["tsv", "tab"],
+            Self::Json => &["json"],
+        }
+    }
+
+    /// `true` si el contenido es texto y admite opciones de codificación.
+    pub fn is_text(self) -> bool {
+        true
+    }
+
+    pub fn from_extension(ext: &str) -> Option<Format> {
+        let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+        Self::ALL.iter().copied().find(|f| f.extensions().contains(&ext.as_str()))
+    }
+
+    pub fn from_path(path: &Path) -> Option<Format> {
+        Self::from_extension(path.extension()?.to_str()?)
+    }
+
+    pub(crate) fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl fmt::Display for Format {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl FromStr for Format {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self, Error> {
+        Self::from_extension(s)
+            .or_else(|| Self::ALL.iter().copied().find(|f| f.name().eq_ignore_ascii_case(s)))
+            .ok_or_else(|| Error::UnknownFormat(s.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extensiones_y_nombres() {
+        assert_eq!(Format::from_path(Path::new("a/B.MD")), Some(Format::Markdown));
+        assert_eq!("htm".parse::<Format>().unwrap(), Format::Html);
+        assert_eq!("markdown".parse::<Format>().unwrap(), Format::Markdown);
+        assert!("xyz".parse::<Format>().is_err());
+        assert_eq!(Format::from_path(Path::new("sin_extension")), None);
+    }
+}

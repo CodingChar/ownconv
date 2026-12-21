@@ -1,0 +1,17 @@
+[package]
+name = "onwc-codecs-text"
+description = "Códecs de texto, tablas y marcado para OwnConv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+onwc-core = { path = "../onwc-core" }
+csv = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+html-escape = "0.2"
+
+[lints]
+workspace = true

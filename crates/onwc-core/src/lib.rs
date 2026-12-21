@@ -1,2 +1,12 @@
-//! Núcleo de OwnConv: tipos y conversiones independientes de la interfaz.
+//! Núcleo de OwnConv: formatos, errores, registro de conversiones y
+//! tubería de ejecución. Independiente de la interfaz (CLI, GUI, shell).
+pub mod convert;
+pub mod error;
+pub mod format;
+pub mod pipeline;
 pub mod text;
+
+pub use convert::{Converter, Loss, Registry, Route};
+pub use error::{Error, Result};
+pub use format::Format;
+pub use pipeline::Options;
