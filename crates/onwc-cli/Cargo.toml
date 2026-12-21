@@ -16,7 +16,12 @@ onwc-core = { path = "../onwc-core" }
 onwc-engine = { path = "../onwc-engine" }
 onwc-codecs-office = { path = "../onwc-codecs-office" }
 serde_json = "1"
+rpassword = "7"
 clap = { version = "4", features = ["derive"] }
+
+[dev-dependencies]
+tar = { version = "0.4", default-features = false }
+serde_json = "1"
 
 [lints]
 workspace = true

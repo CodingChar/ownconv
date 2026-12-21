@@ -15,6 +15,10 @@ onwc-codecs-pdf = { path = "../onwc-codecs-pdf" }
 onwc-codecs-subs = { path = "../onwc-codecs-subs" }
 onwc-codecs-audio = { path = "../onwc-codecs-audio" }
 onwc-codecs-image = { path = "../onwc-codecs-image" }
+onwc-codecs-archive = { path = "../onwc-codecs-archive" }
+
+[dev-dependencies]
+tar = { version = "0.4", default-features = false }
 
 [lints]
 workspace = true
