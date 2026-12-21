@@ -162,7 +162,7 @@ fn tidy_text(s: &str) -> String {
 fn parse_arrow_line(line: &str) -> Option<(u64, u64)> {
     let (a, b) = line.split_once("-->")?;
     // En VTT puede haber ajustes tras el segundo tiempo.
-    let b = b.trim().split_whitespace().next()?;
+    let b = b.split_whitespace().next()?;
     Some((parse_time(a)?, parse_time(b)?))
 }
 

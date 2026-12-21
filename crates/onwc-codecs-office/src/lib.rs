@@ -9,6 +9,7 @@ pub mod read_text;
 pub mod render;
 pub mod rtf;
 pub mod sheets;
+pub mod slides;
 pub use sheets::table_to_xlsx;
 pub(crate) mod xml;
 mod zipio;
@@ -37,6 +38,8 @@ pub fn read_document(f: Format, input: &mut dyn BufRead) -> Result<Document> {
         Format::Rtf => rtf::read(&read_bytes(input)?),
         Format::Docx => docx_read::read(read_bytes(input)?)?,
         Format::Odt => odt_read::read(read_bytes(input)?)?,
+        Format::Pptx => slides::read_pptx(read_bytes(input)?)?,
+        Format::Odp => slides::read_odp(read_bytes(input)?)?,
         _ => return Err(Error::NoRoute { from: f, to: f }),
     })
 }
@@ -69,6 +72,7 @@ impl Converter for ViaModel {
     }
     fn loss(&self) -> Loss {
         match (self.from, self.to) {
+            (Format::Pptx | Format::Odp, _) => Loss::Possible("solo se conserva el texto, las listas y las tablas; se pierden imágenes, diseño y animaciones"),
             (Format::Docx | Format::Odt | Format::Rtf, Format::Txt) => {
                 Loss::Possible("se pierden el formato, los estilos y las imágenes")
             }
@@ -115,6 +119,11 @@ pub fn register_all(r: &mut Registry) {
     for f in [Csv, Tsv] {
         for to in [Xlsx, Ods] {
             r.register(sheets::TableToSheet { from: f, to });
+        }
+    }
+    for p in [Pptx, Odp] {
+        for t in [Txt, Markdown, Html, Docx, Odt, Rtf] {
+            r.register(ViaModel { from: p, to: t });
         }
     }
     // TXT, Markdown y HTML ya se convierten entre sí en `onwc-codecs-text`.

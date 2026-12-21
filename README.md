@@ -14,6 +14,8 @@ Conversiones disponibles (todas locales, en Rust puro):
   TXT ↔ Markdown ↔ HTML, codificación (UTF-8, UTF-16, Windows-1252, ISO-8859-1, ASCII) y saltos de línea LF/CRLF.
 - Documentos: DOCX, ODT y RTF ↔ TXT, Markdown, HTML y entre sí, sobre un modelo común
   (títulos, párrafos, listas anidadas, citas, código, tablas, enlaces, negrita, cursiva).
+- Presentaciones: PPTX y ODP (solo lectura) → TXT, Markdown, HTML, RTF, DOCX, ODT y PDF. Se conservan títulos,
+  listas con niveles, tablas y notas del orador; se pierden imágenes, diseño y animaciones.
 - Hojas de cálculo: XLSX, XLS (solo lectura), ODS ↔ CSV/TSV/HTML/JSON y entre sí; `--sheet` elige hoja,
   `--all-sheets` exporta una por archivo.
 - PDF de salida: desde TXT, Markdown, HTML, RTF, DOCX, ODT, CSV, TSV, XLSX, XLS y ODS
@@ -24,7 +26,7 @@ Conversiones disponibles (todas locales, en Rust puro):
 - Subtítulos: SRT, WebVTT y ASS/SSA entre sí y a TXT (se conservan negrita, cursiva y subrayado;
   se pierden posiciones, colores y efectos).
 
-Fuera de alcance por ahora (sin implementación en Rust puro): DOC antiguo, PPTX/PPT/ODP, OCR,
+Fuera de alcance por ahora (sin implementación en Rust puro): DOC y PPT antiguos, escribir presentaciones, OCR,
 imágenes, audio y video (salvo subtítulos). Quedan en la hoja de ruta; las conversiones sin ruta se informan como tal.
 
 ## Uso
