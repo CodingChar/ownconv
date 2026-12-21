@@ -16,6 +16,7 @@ onwc-core = { path = "../onwc-core" }
 onwc-engine = { path = "../onwc-engine" }
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 
 [lints]
 workspace = true

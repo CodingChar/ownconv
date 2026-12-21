@@ -1,13 +1,64 @@
-//! OwnConv: interfaz gráfica clásica y mínima. Toda la lógica vive en `model`.
+//! OwnConv: interfaz gráfica clásica y mínima. Toda la lógica vive en `model` y `files`.
+mod files;
 mod model;
 
-use eframe::egui;
+use eframe::egui::{self, Key, Modifiers};
+use files::Clip;
 use model::{file_name, Model, Status, ENCODINGS};
-use onwc_core::text::LineEnding;
-use std::{path::PathBuf, time::Duration};
+use onwc_core::{text::LineEnding, Format};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+/// Ventanas emergentes (una a la vez).
+enum Dialog {
+    Rename { path: PathBuf, text: String },
+    ConfirmDelete(Vec<PathBuf>),
+    Props(PathBuf),
+}
+
+/// Lo que el usuario pidió en esta pasada; se aplica después de dibujar para no
+/// modificar la lista mientras se recorre.
+#[derive(Clone)]
+enum Action {
+    Convert(Vec<usize>),
+    ConvertTo(Vec<usize>, Format),
+    Open(Vec<usize>),
+    RevealOriginal(Vec<usize>),
+    OpenResult(Vec<usize>),
+    RevealResult(Vec<usize>),
+    Copy(Vec<usize>),
+    Cut(Vec<usize>),
+    Paste,
+    CopyPath(Vec<usize>),
+    Rename(usize),
+    Properties(usize),
+    Remove(Vec<usize>),
+    Delete(Vec<usize>),
+    PickFiles,
+    Clear,
+}
+
+#[derive(Default)]
+struct Events {
+    /// Clic en un nombre, con los modificadores del momento.
+    click: Option<(usize, Modifiers)>,
+    /// Casilla de una fila.
+    check: Option<usize>,
+    /// Formato elegido en el desplegable de una fila.
+    row_target: Option<(usize, Format)>,
+    /// Formato elegido para toda la selección.
+    sel_target: Option<Format>,
+    select_all: Option<bool>,
+    action: Option<Action>,
+}
 
 struct App {
     m: Model,
+    clip: Clip,
+    dialog: Option<Dialog>,
+    notice: String,
     show_options: bool,
 }
 
@@ -17,6 +68,9 @@ impl App {
         m.add(files);
         Self {
             m,
+            clip: Clip::new(),
+            dialog: None,
+            notice: String::new(),
             show_options: false,
         }
     }
@@ -26,7 +80,8 @@ impl App {
             .set_title("Elegir archivos")
             .pick_files()
         {
-            self.m.add(f);
+            let n = self.m.add(f);
+            self.notice = format!("Añadidos {n} archivo(s).");
         }
     }
 
@@ -38,6 +93,618 @@ impl App {
             self.m.out_dir = Some(d);
         }
     }
+
+    fn paths(&self, idx: &[usize]) -> Vec<PathBuf> {
+        idx.iter()
+            .filter_map(|&i| self.m.items.get(i))
+            .map(|it| it.path.clone())
+            .collect()
+    }
+
+    /// Resultado ya convertido de cada archivo indicado.
+    fn results(&self, idx: &[usize]) -> Vec<PathBuf> {
+        idx.iter()
+            .filter_map(|&i| match &self.m.items.get(i)?.status {
+                Status::Done { output, .. } => Some(output.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn open_all(&mut self, paths: &[PathBuf]) {
+        // Tope para no lanzar decenas de ventanas por un descuido.
+        for p in paths.iter().take(8) {
+            if let Err(e) = files::open(p) {
+                self.notice = format!("No se pudo abrir {}: {e}", file_name(p));
+                return;
+            }
+        }
+        if paths.len() > 8 {
+            self.notice = "Se abrieron solo los 8 primeros.".into();
+        }
+    }
+
+    /// Muestra en el explorador cada archivo (uno solo, seleccionado) o cada carpeta distinta.
+    fn reveal_all(&mut self, paths: &[PathBuf]) {
+        let r = match paths {
+            [one] if one.is_dir() => files::open(one),
+            [one] => files::reveal(one),
+            many => {
+                let mut dirs: Vec<PathBuf> = Vec::new();
+                for p in many {
+                    let d = if p.is_dir() {
+                        p.clone()
+                    } else {
+                        p.parent().map(Path::to_path_buf).unwrap_or_default()
+                    };
+                    if !dirs.contains(&d) {
+                        dirs.push(d);
+                    }
+                }
+                if dirs.len() > 6 {
+                    self.notice = "Se abrieron solo las 6 primeras carpetas.".into();
+                }
+                dirs.iter().take(6).try_for_each(|d| files::open(d))
+            }
+        };
+        if let Err(e) = r {
+            self.notice = format!("No se pudo abrir el explorador: {e}");
+        }
+    }
+
+    fn copy(&mut self, idx: &[usize]) -> bool {
+        let paths = self.paths(idx);
+        if paths.is_empty() {
+            return false;
+        }
+        match self.clip.copy_files(&paths) {
+            Ok(()) => {
+                self.notice = format!("{} archivo(s) copiado(s) al portapapeles.", paths.len());
+                true
+            }
+            Err(e) => {
+                self.notice = e;
+                false
+            }
+        }
+    }
+
+    fn apply(&mut self, a: Action) {
+        match a {
+            Action::Convert(idx) => self.m.start(&idx),
+            Action::ConvertTo(idx, f) => {
+                self.m.set_target(&idx, f);
+                self.m.start(&idx);
+            }
+            Action::Open(idx) => {
+                let p = self.paths(&idx);
+                self.open_all(&p);
+            }
+            Action::RevealOriginal(idx) => {
+                let p = self.paths(&idx);
+                self.reveal_all(&p);
+            }
+            Action::OpenResult(idx) => {
+                let p = self.results(&idx);
+                if p.is_empty() {
+                    self.notice = "Todavía no hay resultado: convierta el archivo primero.".into();
+                } else {
+                    self.open_all(&p);
+                }
+            }
+            Action::RevealResult(idx) => {
+                // Con resultado: el archivo; sin él: la carpeta donde se guardará.
+                let p: Vec<PathBuf> = idx
+                    .iter()
+                    .filter_map(|&i| match &self.m.items.get(i)?.status {
+                        Status::Done { output, .. } => Some(output.clone()),
+                        _ => self.m.output_dir(i),
+                    })
+                    .collect();
+                self.reveal_all(&p);
+            }
+            Action::Copy(idx) => {
+                self.copy(&idx);
+            }
+            Action::Cut(idx) => {
+                if self.m.is_running() {
+                    self.notice = "Espere a que termine la conversión.".into();
+                } else if self.copy(&idx) {
+                    // Cortar saca el archivo de la bandeja y lo deja en el portapapeles;
+                    // el archivo del disco no se mueve ni se borra.
+                    self.m.remove_many(&idx);
+                    self.notice = format!(
+                        "{} archivo(s) cortado(s) de la lista y copiado(s) al portapapeles (siguen en su carpeta).",
+                        idx.len()
+                    );
+                }
+            }
+            Action::Paste => match self.clip.paste_files() {
+                Ok(p) if p.is_empty() => {
+                    self.notice = "No hay archivos en el portapapeles.".into();
+                }
+                Ok(p) => {
+                    let n = self.m.add(p);
+                    self.notice = if n == 0 {
+                        "Esos archivos ya estaban en la lista (o no son archivos).".into()
+                    } else {
+                        format!("Pegados {n} archivo(s).")
+                    };
+                }
+                Err(e) => self.notice = e,
+            },
+            Action::CopyPath(idx) => {
+                let text = self
+                    .paths(&idx)
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.notice = match self.clip.copy_text(&text) {
+                    Ok(()) => "Ruta copiada al portapapeles.".into(),
+                    Err(e) => e,
+                };
+            }
+            Action::Rename(i) => {
+                if let Some(it) = self.m.items.get(i) {
+                    self.dialog = Some(Dialog::Rename {
+                        path: it.path.clone(),
+                        text: file_name(&it.path),
+                    });
+                }
+            }
+            Action::Properties(i) => {
+                if let Some(it) = self.m.items.get(i) {
+                    self.dialog = Some(Dialog::Props(it.path.clone()));
+                }
+            }
+            Action::Remove(idx) => self.m.remove_many(&idx),
+            Action::Delete(idx) => {
+                let p = self.paths(&idx);
+                if !p.is_empty() {
+                    self.dialog = Some(Dialog::ConfirmDelete(p));
+                }
+            }
+            Action::PickFiles => self.pick_files(),
+            Action::Clear => self.m.clear(),
+        }
+    }
+
+    fn index_of(&self, p: &Path) -> Option<usize> {
+        self.m.items.iter().position(|i| i.path == p)
+    }
+
+    fn show_dialog(&mut self, ctx: &egui::Context) {
+        let Some(d) = self.dialog.take() else { return };
+        self.dialog = match d {
+            Dialog::Rename { path, mut text } => {
+                let (mut ok, mut cancel) = (false, false);
+                egui::Window::new("Renombrar archivo")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ctx, |ui| {
+                        ui.label(format!(
+                            "Carpeta: {}",
+                            path.parent().unwrap_or(&path).display()
+                        ));
+                        let field = ui.make_persistent_id("onwc-renombrar");
+                        // Enter se lee antes del campo, mientras aún tiene el foco: el campo lo cede al pulsarlo.
+                        if ui.memory(|m| m.has_focus(field))
+                            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+                        {
+                            ok = true;
+                        }
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut text)
+                                .id(field)
+                                .desired_width(320.0),
+                        );
+                        // El foco no siempre llega en el primer fotograma: se insiste hasta que lo tenga,
+                        // salvo que el usuario esté pulsando otra cosa con el ratón.
+                        if !r.has_focus() && !ui.input(|i| i.pointer.any_down()) {
+                            r.request_focus();
+                        }
+                        // El portapapeles del sistema lo gestiona la aplicación, no el campo de texto.
+                        if r.has_focus() {
+                            let (paste, copy) = ui.input(|i| {
+                                (
+                                    i.modifiers.command && i.key_pressed(Key::V),
+                                    i.modifiers.command && i.key_pressed(Key::C),
+                                )
+                            });
+                            if paste {
+                                if let Some(t) = self.clip.text() {
+                                    text.push_str(t.lines().next().unwrap_or(""));
+                                }
+                            }
+                            if copy {
+                                let _ = self.clip.copy_text(&text);
+                            }
+                        }
+                        if ui.input(|i| i.key_pressed(Key::Escape)) {
+                            cancel = true;
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Aceptar").clicked() {
+                                ok = true;
+                            }
+                            if ui.button("Cancelar").clicked() {
+                                cancel = true;
+                            }
+                        });
+                    });
+                if ok {
+                    match self.index_of(&path) {
+                        Some(i) => match self.m.rename(i, &text) {
+                            Ok(new) => {
+                                self.notice = format!("Renombrado a {}.", file_name(&new));
+                                None
+                            }
+                            Err(e) => {
+                                self.notice = e;
+                                Some(Dialog::Rename { path, text })
+                            }
+                        },
+                        None => None,
+                    }
+                } else if cancel {
+                    None
+                } else {
+                    Some(Dialog::Rename { path, text })
+                }
+            }
+            Dialog::ConfirmDelete(paths) => {
+                let (mut yes, mut no) = (false, false);
+                egui::Window::new("Eliminar del disco")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ctx, |ui| {
+                        ui.label(format!(
+                            "¿Eliminar {} archivo(s) del disco? Esta acción no se puede deshacer.",
+                            paths.len()
+                        ));
+                        for p in paths.iter().take(5) {
+                            ui.weak(p.display().to_string());
+                        }
+                        if paths.len() > 5 {
+                            ui.weak(format!("… y {} más", paths.len() - 5));
+                        }
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button(
+                                    egui::RichText::new("Eliminar")
+                                        .color(egui::Color32::from_rgb(190, 50, 50)),
+                                )
+                                .clicked()
+                            {
+                                yes = true;
+                            }
+                            if ui.button("Cancelar").clicked() {
+                                no = true;
+                            }
+                        });
+                        if ui.input(|i| i.key_pressed(Key::Escape)) {
+                            no = true;
+                        }
+                    });
+                if yes {
+                    let idx: Vec<usize> = paths.iter().filter_map(|p| self.index_of(p)).collect();
+                    let (n, errs) = self.m.delete_files(&idx);
+                    self.notice = if errs.is_empty() {
+                        format!("{n} archivo(s) eliminado(s) del disco.")
+                    } else {
+                        format!("{n} eliminado(s). Errores: {}", errs.join("; "))
+                    };
+                    None
+                } else if no {
+                    None
+                } else {
+                    Some(Dialog::ConfirmDelete(paths))
+                }
+            }
+            Dialog::Props(path) => {
+                let mut open = true;
+                let i = self.index_of(&path);
+                egui::Window::new("Propiedades")
+                    .collapsible(false)
+                    .resizable(false)
+                    .open(&mut open)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ctx, |ui| {
+                        let size = std::fs::metadata(&path)
+                            .map_or("no disponible".to_string(), |m| format_size(m.len()));
+                        egui::Grid::new("props").num_columns(2).show(ui, |ui| {
+                            ui.label("Nombre:");
+                            ui.label(file_name(&path));
+                            ui.end_row();
+                            ui.label("Carpeta:");
+                            ui.label(path.parent().unwrap_or(&path).display().to_string());
+                            ui.end_row();
+                            ui.label("Tamaño:");
+                            ui.label(size);
+                            ui.end_row();
+                            if let Some(it) = i.and_then(|i| self.m.items.get(i)) {
+                                ui.label("Formato:");
+                                ui.label(it.format.map_or("desconocido", |f| f.name()));
+                                ui.end_row();
+                                ui.label("Se convertirá a:");
+                                ui.label(it.target.map_or("—", |f| f.name()));
+                                ui.end_row();
+                                if let Status::Done { output, .. } = &it.status {
+                                    ui.label("Resultado:");
+                                    ui.label(output.display().to_string());
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                    });
+                if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    open = false;
+                }
+                open.then_some(Dialog::Props(path))
+            }
+        };
+    }
+
+    /// Atajos de teclado de la lista. Solo cuando ningún campo de texto tiene el foco.
+    fn shortcuts(&mut self, ctx: &egui::Context) -> Option<Action> {
+        if self.dialog.is_some() || ctx.egui_wants_keyboard_input() {
+            return None;
+        }
+        let sel = self.m.selected_indices();
+        let (copy, cut, paste, del) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::COMMAND, Key::C),
+                i.consume_key(Modifiers::COMMAND, Key::X),
+                i.consume_key(Modifiers::COMMAND, Key::V),
+                i.consume_key(Modifiers::NONE, Key::Delete),
+            )
+        });
+        if copy && !sel.is_empty() {
+            Some(Action::Copy(sel))
+        } else if cut && !sel.is_empty() {
+            Some(Action::Cut(sel))
+        } else if paste {
+            Some(Action::Paste)
+        } else if del && !sel.is_empty() {
+            Some(Action::Remove(sel))
+        } else {
+            None
+        }
+    }
+
+    /// Menú del clic derecho; `idx` son los archivos a los que se aplica.
+    fn context_menu(&self, ui: &mut egui::Ui, idx: &[usize]) -> Option<Action> {
+        let busy = self.m.is_running();
+        let n = idx.len();
+        let many = n > 1;
+        let mut act = None;
+        let common = self.m.common_targets(idx);
+        let any_result = idx
+            .iter()
+            .any(|&i| matches!(self.m.items[i].status, Status::Done { .. }));
+        let plural = |one: &str, more: &str| {
+            if many {
+                more.to_string()
+            } else {
+                one.to_string()
+            }
+        };
+
+        ui.add_enabled_ui(!busy && self.m.can_start(idx), |ui| {
+            if ui
+                .button(plural(
+                    "Convertir este archivo",
+                    &format!("Convertir {n} archivos"),
+                ))
+                .clicked()
+            {
+                act = Some(Action::Convert(idx.to_vec()));
+            }
+        });
+        ui.add_enabled_ui(!busy && !common.is_empty(), |ui| {
+            ui.menu_button("Convertir a…", |ui| {
+                for t in &common {
+                    if ui.button(t.name()).clicked() {
+                        act = Some(Action::ConvertTo(idx.to_vec(), *t));
+                    }
+                }
+            });
+        });
+        ui.separator();
+        if ui.button("Abrir").clicked() {
+            act = Some(Action::Open(idx.to_vec()));
+        }
+        if ui.button("Abrir carpeta del original").clicked() {
+            act = Some(Action::RevealOriginal(idx.to_vec()));
+        }
+        ui.add_enabled_ui(any_result, |ui| {
+            if ui.button("Abrir resultado").clicked() {
+                act = Some(Action::OpenResult(idx.to_vec()));
+            }
+        });
+        if ui
+            .button("Abrir carpeta del resultado")
+            .on_hover_text("Donde se guardó la copia convertida (o donde se guardará)")
+            .clicked()
+        {
+            act = Some(Action::RevealResult(idx.to_vec()));
+        }
+        ui.separator();
+        if ui
+            .add(egui::Button::new("Copiar").shortcut_text("Ctrl+C"))
+            .clicked()
+        {
+            act = Some(Action::Copy(idx.to_vec()));
+        }
+        ui.add_enabled_ui(!busy, |ui| {
+            if ui
+                .add(egui::Button::new("Cortar").shortcut_text("Ctrl+X"))
+                .clicked()
+            {
+                act = Some(Action::Cut(idx.to_vec()));
+            }
+        });
+        if ui
+            .add(egui::Button::new("Pegar").shortcut_text("Ctrl+V"))
+            .clicked()
+        {
+            act = Some(Action::Paste);
+        }
+        if ui.button(plural("Copiar ruta", "Copiar rutas")).clicked() {
+            act = Some(Action::CopyPath(idx.to_vec()));
+        }
+        ui.separator();
+        ui.add_enabled_ui(!busy && !many, |ui| {
+            if ui.button("Renombrar…").clicked() {
+                act = Some(Action::Rename(idx[0]));
+            }
+        });
+        ui.add_enabled_ui(!many, |ui| {
+            if ui.button("Propiedades").clicked() {
+                act = Some(Action::Properties(idx[0]));
+            }
+        });
+        ui.separator();
+        ui.add_enabled_ui(!busy, |ui| {
+            if ui
+                .add(egui::Button::new("Quitar de la lista").shortcut_text("Supr"))
+                .clicked()
+            {
+                act = Some(Action::Remove(idx.to_vec()));
+            }
+            if ui
+                .button(
+                    egui::RichText::new("Eliminar del disco…")
+                        .color(egui::Color32::from_rgb(190, 50, 50)),
+                )
+                .clicked()
+            {
+                act = Some(Action::Delete(idx.to_vec()));
+            }
+        });
+        if act.is_some() {
+            ui.close();
+        }
+        act
+    }
+
+    fn row(&self, ui: &mut egui::Ui, i: usize, ev: &mut Events) {
+        let it = &self.m.items[i];
+        let busy = self.m.is_running();
+        let fill = if it.selected {
+            ui.visuals().selection.bg_fill.gamma_multiply(0.35)
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        let mut menu_targets: Vec<egui::Response> = Vec::new();
+        egui::Frame::new()
+            .fill(fill)
+            .corner_radius(3)
+            .inner_margin(egui::Margin::symmetric(4, 3))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let mut checked = it.selected;
+                    if ui.checkbox(&mut checked, "").changed() {
+                        ev.check = Some(i);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mut t = it.target;
+                        ui.add_enabled_ui(!busy && !it.avail.is_empty(), |ui| {
+                            egui::ComboBox::from_id_salt(("destino", i))
+                                .width(80.0)
+                                .selected_text(t.map_or("—", |t| t.name()))
+                                .show_ui(ui, |ui| {
+                                    for f in &it.avail {
+                                        ui.selectable_value(&mut t, Some(*f), f.name());
+                                    }
+                                });
+                        });
+                        if t != it.target {
+                            if let Some(f) = t {
+                                ev.row_target = Some((i, f));
+                            }
+                        }
+                        ui.weak("a");
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let r = ui
+                                .add(
+                                    egui::Label::new(file_name(&it.path))
+                                        .truncate()
+                                        .sense(egui::Sense::click()),
+                                )
+                                .on_hover_text(it.path.display().to_string());
+                            if r.clicked() {
+                                ev.click = Some((i, ui.input(|i| i.modifiers)));
+                            }
+                            menu_targets.push(r);
+                            ui.weak(format!(
+                                "({})",
+                                it.format.map_or("desconocido", |f| f.name())
+                            ));
+                        });
+                    });
+                });
+                let (text, color) = status_text(&it.status);
+                if !text.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(26.0);
+                        let r = ui.add(
+                            egui::Label::new(egui::RichText::new(text).color(color).small())
+                                .truncate()
+                                .sense(egui::Sense::click()),
+                        );
+                        let r = if let Status::Done { warnings, .. } = &it.status {
+                            if warnings.is_empty() {
+                                r
+                            } else {
+                                r.on_hover_text(warnings.join("\n"))
+                            }
+                        } else {
+                            r
+                        };
+                        if r.clicked() {
+                            ev.click = Some((i, ui.input(|i| i.modifiers)));
+                        }
+                        menu_targets.push(r);
+                    });
+                }
+            });
+        for r in menu_targets {
+            // El clic derecho sobre un archivo que no está seleccionado lo selecciona primero.
+            if r.secondary_clicked() && !it.selected {
+                ev.click = Some((i, Modifiers::NONE));
+            }
+            r.context_menu(|ui| {
+                let idx = if it.selected {
+                    self.m.selected_indices()
+                } else {
+                    vec![i]
+                };
+                if let Some(a) = self.context_menu(ui, &idx) {
+                    ev.action = Some(a);
+                }
+            });
+        }
+    }
+}
+
+fn format_size(n: u64) -> String {
+    const U: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut v = n as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u < U.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", U[u])
+    }
 }
 
 fn status_text(s: &Status) -> (String, egui::Color32) {
@@ -45,26 +712,28 @@ fn status_text(s: &Status) -> (String, egui::Color32) {
         Status::Pending => ("".into(), egui::Color32::GRAY),
         Status::Running => ("convirtiendo…".into(), egui::Color32::GRAY),
         Status::Done { output, warnings } if warnings.is_empty() => (
-            format!("✔ {}", file_name(output)),
+            format!("Listo: {}", file_name(output)),
             egui::Color32::from_rgb(40, 140, 60),
         ),
         Status::Done { output, .. } => (
-            format!("✔ {} (con avisos)", file_name(output)),
+            format!("Listo: {} (con avisos)", file_name(output)),
             egui::Color32::from_rgb(180, 120, 0),
         ),
         Status::Cancelled => ("cancelado".into(), egui::Color32::GRAY),
-        Status::Failed(e) => (format!("✘ {e}"), egui::Color32::from_rgb(190, 50, 50)),
+        Status::Failed(e) => (format!("Error: {e}"), egui::Color32::from_rgb(190, 50, 50)),
     }
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        // El avance de la conversión se recoge aquí, antes de dibujar, y se vuelve a pedir un
+        // fotograma mientras haya trabajo: sin eso la ventana no se actualiza hasta el siguiente evento.
         if self.m.poll() || self.m.is_running() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // En una lista de archivos el texto no se selecciona: Mayús + clic es para elegir filas.
+        ui.style_mut().interaction.selectable_labels = false;
         let dropped: Vec<PathBuf> = ui.input(|i| {
             i.raw
                 .dropped_files
@@ -73,48 +742,81 @@ impl eframe::App for App {
                 .collect()
         });
         if !dropped.is_empty() {
-            self.m.add(dropped);
+            let n = self.m.add(dropped);
+            self.notice = format!("Añadidos {n} archivo(s).");
         }
         let busy = self.m.is_running();
+        let mut ev = Events::default();
+        if let Some(a) = self.shortcuts(&ctx) {
+            ev.action = Some(a);
+        }
+        if !ctx.egui_wants_keyboard_input()
+            && self.dialog.is_none()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A))
+        {
+            ev.select_all = Some(true);
+        }
+
+        let sel = self.m.selected_indices();
+        let all = self.m.all_indices();
 
         egui::Panel::bottom("controles").show(ui, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label("Convertir a:");
-                let targets = self.m.common_targets();
-                let current = self
-                    .m
-                    .target
-                    .map_or("—".to_string(), |t| t.name().to_string());
-                ui.add_enabled_ui(!busy && !targets.is_empty(), |ui| {
-                    egui::ComboBox::from_id_salt("destino")
+                ui.label("Formato de la selección:");
+                let common = self.m.common_targets(&sel);
+                let shared = self.m.shared_target(&sel);
+                let current = match (sel.is_empty(), shared) {
+                    (true, _) => "—".to_string(),
+                    (_, Some(t)) => t.name().to_string(),
+                    _ => "(varios)".to_string(),
+                };
+                ui.add_enabled_ui(!busy && !common.is_empty(), |ui| {
+                    egui::ComboBox::from_id_salt("destino-seleccion")
                         .selected_text(current)
                         .show_ui(ui, |ui| {
-                            for t in &targets {
-                                ui.selectable_value(&mut self.m.target, Some(*t), t.name());
+                            for t in &common {
+                                if ui.selectable_label(shared == Some(*t), t.name()).clicked() {
+                                    ev.sel_target = Some(*t);
+                                }
                             }
                         });
-                });
+                })
+                .response
+                .on_hover_text("Cambia el formato de todos los archivos marcados");
                 ui.toggle_value(&mut self.show_options, "Opciones");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let size = egui::vec2(110.0, 26.0);
-                    if busy {
-                        if ui
-                            .add(egui::Button::new("Cancelar").min_size(size))
-                            .clicked()
-                        {
-                            self.m.cancel();
-                        }
-                    } else if ui
+            });
+            ui.horizontal(|ui| {
+                let size = egui::vec2(150.0, 26.0);
+                if busy {
+                    if ui
+                        .add(egui::Button::new("Cancelar").min_size(size))
+                        .clicked()
+                    {
+                        self.m.cancel();
+                    }
+                } else {
+                    if ui
                         .add_enabled(
-                            self.m.can_start(),
-                            egui::Button::new("Convertir").min_size(size),
+                            self.m.can_start(&sel),
+                            egui::Button::new(format!("Convertir selección ({})", sel.len()))
+                                .min_size(size),
                         )
                         .clicked()
                     {
-                        self.m.start();
+                        ev.action = Some(Action::Convert(sel.clone()));
                     }
-                });
+                    if ui
+                        .add_enabled(
+                            self.m.can_start(&all),
+                            egui::Button::new(format!("Convertir todo ({})", all.len()))
+                                .min_size(size),
+                        )
+                        .clicked()
+                    {
+                        ev.action = Some(Action::Convert(all.clone()));
+                    }
+                }
             });
             if self.show_options {
                 ui.separator();
@@ -169,9 +871,19 @@ impl eframe::App for App {
                     });
                 });
             }
+            let unknown = self.m.unknown_files();
+            if unknown > 0 {
+                ui.colored_label(
+                    egui::Color32::from_rgb(190, 50, 50),
+                    format!("{unknown} archivo(s) de formato desconocido: se omiten al convertir."),
+                );
+            }
             let summary = self.m.summary();
             if !summary.is_empty() {
                 ui.label(summary);
+            }
+            if !self.notice.is_empty() {
+                ui.label(egui::RichText::new(&self.notice).weak());
             }
             ui.add_space(4.0);
         });
@@ -182,7 +894,14 @@ impl eframe::App for App {
                     .add_enabled(!busy, egui::Button::new("Añadir archivos…"))
                     .clicked()
                 {
-                    self.pick_files();
+                    ev.action = Some(Action::PickFiles);
+                }
+                if ui
+                    .add(egui::Button::new("Pegar"))
+                    .on_hover_text("Añade los archivos copiados en el explorador (Ctrl+V)")
+                    .clicked()
+                {
+                    ev.action = Some(Action::Paste);
                 }
                 if ui
                     .add_enabled(
@@ -191,64 +910,79 @@ impl eframe::App for App {
                     )
                     .clicked()
                 {
-                    self.m.clear();
+                    ev.action = Some(Action::Clear);
+                }
+                if !self.m.items.is_empty() {
+                    let mut all_sel = self.m.all_selected();
+                    if ui.checkbox(&mut all_sel, "Seleccionar todo").changed() {
+                        ev.select_all = Some(all_sel);
+                    }
                 }
             });
             ui.separator();
             if self.m.items.is_empty() {
                 ui.centered_and_justified(|ui| {
                     ui.label(
-                        egui::RichText::new("Arrastre aquí los archivos\no use «Añadir archivos…»")
-                            .size(18.0)
-                            .weak(),
+                        egui::RichText::new(
+                            "Arrastre aquí los archivos,\nuse «Añadir archivos…» o «Pegar»",
+                        )
+                        .size(18.0)
+                        .weak(),
                     );
                 });
                 return;
             }
-            let mut remove = None;
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for (i, it) in self.m.items.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add_enabled(!busy, egui::Button::new("✕").small().frame(false))
-                                .on_hover_text("Quitar de la lista")
-                                .clicked()
-                            {
-                                remove = Some(i);
-                            }
-                            let fmt = it.format.map_or("formato desconocido", |f| f.name());
-                            ui.label(file_name(&it.path))
-                                .on_hover_text(it.path.display().to_string());
-                            ui.weak(format!("({fmt})"));
-                            let (text, color) = status_text(&it.status);
-                            if !text.is_empty() {
-                                let r = ui.colored_label(color, text);
-                                if let Status::Done { warnings, .. } = &it.status {
-                                    if !warnings.is_empty() {
-                                        r.on_hover_text(warnings.join("\n"));
-                                    }
-                                }
-                            }
-                        });
+                    for i in 0..self.m.items.len() {
+                        self.row(ui, i, &mut ev);
                     }
                 });
-            if let Some(i) = remove {
-                self.m.remove(i);
-            }
-            if self.m.unknown_files() > 0 {
-                ui.colored_label(
-                    egui::Color32::from_rgb(190, 50, 50),
-                    "Hay archivos de formato desconocido: quítelos para poder convertir.",
-                );
-            } else if self.m.target.is_none() {
-                ui.colored_label(
-                    egui::Color32::from_rgb(190, 50, 50),
-                    "No hay un formato de destino común para estos archivos.",
-                );
-            }
         });
+
+        // ---- se aplican los cambios pedidos
+        if let Some((i, mods)) = ev.click {
+            if mods.shift {
+                self.m.select_range(i);
+            } else if mods.command {
+                self.m.toggle(i);
+            } else {
+                self.m.select_only(i);
+            }
+        }
+        if let Some(i) = ev.check {
+            self.m.toggle(i);
+        }
+        if let Some((i, f)) = ev.row_target {
+            self.m.set_target(&[i], f);
+        }
+        if let Some(f) = ev.sel_target {
+            let sel = self.m.selected_indices();
+            self.m.set_target(&sel, f);
+        }
+        match ev.select_all {
+            Some(true) => self.m.select_all(),
+            Some(false) => self.m.select_none(),
+            None => {}
+        }
+        let changed = ev.action.is_some()
+            || ev.click.is_some()
+            || ev.check.is_some()
+            || ev.row_target.is_some()
+            || ev.sel_target.is_some()
+            || ev.select_all.is_some();
+        let notice_before = self.notice.clone();
+        if let Some(a) = ev.action {
+            self.apply(a);
+        }
+        let had_dialog = self.dialog.is_some();
+        self.show_dialog(&ctx);
+        // Los cambios de estado se aplican al final del fotograma, cuando ya se dibujó:
+        // hace falta otro para que se vean sin esperar al siguiente evento.
+        if changed || had_dialog != self.dialog.is_some() || self.notice != notice_before {
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -256,10 +990,13 @@ fn main() -> eframe::Result {
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([560.0, 380.0])
-            .with_min_inner_size([420.0, 260.0])
+            .with_inner_size([640.0, 440.0])
+            .with_min_inner_size([480.0, 300.0])
             .with_title("OwnConv")
             .with_app_id("onwc"),
+        // Ctrl+C/X/V los gestiona la aplicación: con archivos en el portapapeles egui no
+        // enviaría ningún evento de pegado (solo lo hace si hay texto).
+        clipboard_shortcuts: false,
         ..Default::default()
     };
     eframe::run_native(

@@ -2232,6 +2232,7 @@ dependencies = [
 name = "onwc-gui"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "eframe",
  "onwc-core",
  "onwc-engine",

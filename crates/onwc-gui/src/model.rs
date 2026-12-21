@@ -28,13 +28,21 @@ pub enum Status {
 pub struct Item {
     pub path: PathBuf,
     pub format: Option<Format>,
+    /// Formatos a los que se puede convertir (calculado una vez al añadirlo).
+    pub avail: Vec<Format>,
+    /// Formato de destino de este archivo (cada uno tiene el suyo).
+    pub target: Option<Format>,
+    pub selected: bool,
     pub status: Status,
 }
 
 pub struct Model {
     pub reg: Arc<Registry>,
     pub items: Vec<Item>,
-    pub target: Option<Format>,
+    /// Último formato elegido: los archivos que se añadan lo heredan si les sirve.
+    last_target: Option<Format>,
+    /// Ancla de la selección por rango (Mayús + clic).
+    anchor: Option<usize>,
     pub out_dir: Option<PathBuf>,
     pub overwrite: bool,
     pub from_encoding: String,
@@ -58,7 +66,8 @@ impl Model {
         Self {
             reg: Arc::new(reg),
             items: Vec::new(),
-            target: None,
+            last_target: None,
+            anchor: None,
             out_dir: None,
             overwrite: false,
             from_encoding: "utf-8".into(),
@@ -73,63 +82,220 @@ impl Model {
         self.rx.is_some()
     }
 
-    /// Añade archivos (sin repetir). Si no hay destino elegido o ya no es válido, elige uno razonable.
-    pub fn add(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+    /// Añade archivos (sin repetir). Cada uno hereda el último formato elegido si le sirve,
+    /// y si no el primero que tenga disponible. Devuelve cuántos se añadieron.
+    pub fn add(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> usize {
+        let before = self.items.len();
         for p in paths {
+            // Ruta absoluta sin resolver enlaces: así «-x» no se confunde con una opción
+            // al abrirlo con otros programas y las repeticiones se detectan bien.
+            let p = std::path::absolute(&p).unwrap_or(p);
             if p.is_file() && !self.items.iter().any(|i| i.path == p) {
                 let format = onwc_engine::detect(&p);
+                let avail = format.map_or_else(Vec::new, |f| targets(&self.reg, f));
+                let target = self
+                    .last_target
+                    .filter(|t| avail.contains(t))
+                    .or_else(|| avail.first().copied());
                 self.items.push(Item {
                     path: p,
                     format,
+                    avail,
+                    target,
+                    selected: false,
                     status: Status::Pending,
                 });
             }
         }
-        self.fix_target();
+        self.items.len() - before
     }
 
-    pub fn remove(&mut self, i: usize) {
-        if i < self.items.len() && !self.is_running() {
-            self.items.remove(i);
-            self.fix_target();
+    /// Quita de la lista (no del disco). No se puede mientras se convierte.
+    pub fn remove_many(&mut self, idx: &[usize]) {
+        if self.is_running() {
+            return;
         }
+        let mut k = 0;
+        self.items.retain(|_| {
+            let keep = !idx.contains(&k);
+            k += 1;
+            keep
+        });
+        self.anchor = None;
     }
 
     pub fn clear(&mut self) {
         if !self.is_running() {
             self.items.clear();
-            self.target = None;
+            self.anchor = None;
         }
     }
 
-    /// Destinos posibles para todos los archivos a la vez.
-    pub fn common_targets(&self) -> Vec<Format> {
-        let mut it = self.items.iter().map(|i| i.format);
-        let Some(Some(first)) = it.next() else {
-            return Vec::new();
-        };
-        let mut common = targets(&self.reg, first);
-        for f in it {
-            let Some(f) = f else { return Vec::new() };
-            let t = targets(&self.reg, f);
-            common.retain(|x| t.contains(x));
-        }
-        common
+    // ---- selección
+
+    pub fn selected_indices(&self) -> Vec<usize> {
+        (0..self.items.len())
+            .filter(|&i| self.items[i].selected)
+            .collect()
     }
 
-    fn fix_target(&mut self) {
-        let c = self.common_targets();
-        if !self.target.is_some_and(|t| c.contains(&t)) {
-            self.target = c.first().copied();
+    pub fn all_indices(&self) -> Vec<usize> {
+        (0..self.items.len()).collect()
+    }
+
+    pub fn select_only(&mut self, i: usize) {
+        for (k, it) in self.items.iter_mut().enumerate() {
+            it.selected = k == i;
         }
+        self.anchor = Some(i);
+    }
+
+    /// Ctrl + clic / casilla: alterna un archivo sin tocar los demás.
+    pub fn toggle(&mut self, i: usize) {
+        if let Some(it) = self.items.get_mut(i) {
+            it.selected = !it.selected;
+            self.anchor = Some(i);
+        }
+    }
+
+    /// Mayús + clic: selecciona desde el ancla hasta `i`.
+    pub fn select_range(&mut self, i: usize) {
+        let a = self.anchor.filter(|&a| a < self.items.len()).unwrap_or(i);
+        let (lo, hi) = (a.min(i), a.max(i));
+        for (k, it) in self.items.iter_mut().enumerate() {
+            it.selected = (lo..=hi).contains(&k);
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.items.iter_mut().for_each(|i| i.selected = true);
+    }
+
+    pub fn select_none(&mut self) {
+        self.items.iter_mut().for_each(|i| i.selected = false);
+    }
+
+    pub fn all_selected(&self) -> bool {
+        !self.items.is_empty() && self.items.iter().all(|i| i.selected)
+    }
+
+    // ---- formatos
+
+    /// Destinos posibles de un archivo.
+    pub fn item_targets(&self, i: usize) -> Vec<Format> {
+        self.items
+            .get(i)
+            .map_or_else(Vec::new, |it| it.avail.clone())
+    }
+
+    /// Destinos posibles para todos los archivos indicados a la vez.
+    pub fn common_targets(&self, idx: &[usize]) -> Vec<Format> {
+        let mut common: Option<Vec<Format>> = None;
+        for &i in idx {
+            let t = self.item_targets(i);
+            common = Some(match common {
+                None => t,
+                Some(mut c) => {
+                    c.retain(|x| t.contains(x));
+                    c
+                }
+            });
+        }
+        common.unwrap_or_default()
+    }
+
+    /// Formato de destino de esos archivos si es el mismo para todos.
+    pub fn shared_target(&self, idx: &[usize]) -> Option<Format> {
+        let mut it = idx.iter().filter_map(|&i| self.items.get(i));
+        let first = it.next()?.target?;
+        it.all(|x| x.target == Some(first)).then_some(first)
+    }
+
+    /// Fija el formato de destino de los archivos indicados (solo de los que lo admiten).
+    /// Devuelve a cuántos se aplicó.
+    pub fn set_target(&mut self, idx: &[usize], to: Format) -> usize {
+        if self.is_running() {
+            return 0;
+        }
+        let ok: Vec<usize> = idx
+            .iter()
+            .copied()
+            .filter(|&i| self.items.get(i).is_some_and(|it| it.avail.contains(&to)))
+            .collect();
+        for &i in &ok {
+            self.items[i].target = Some(to);
+        }
+        if !ok.is_empty() {
+            self.last_target = Some(to);
+        }
+        ok.len()
     }
 
     pub fn unknown_files(&self) -> usize {
         self.items.iter().filter(|i| i.format.is_none()).count()
     }
 
-    pub fn can_start(&self) -> bool {
-        !self.is_running() && self.target.is_some() && !self.items.is_empty()
+    /// Archivos de la lista indicada que se pueden convertir (formato conocido y destino elegido).
+    pub fn convertible(&self, idx: &[usize]) -> usize {
+        idx.iter()
+            .filter(|&&i| self.items.get(i).is_some_and(|it| it.target.is_some()))
+            .count()
+    }
+
+    pub fn can_start(&self, idx: &[usize]) -> bool {
+        !self.is_running() && self.convertible(idx) > 0
+    }
+
+    // ---- archivos
+
+    /// Carpeta donde está (o estará) el resultado de un archivo.
+    pub fn output_dir(&self, i: usize) -> Option<PathBuf> {
+        let it = self.items.get(i)?;
+        match &it.status {
+            Status::Done { output, .. } => output.parent().map(Path::to_path_buf),
+            _ => self
+                .out_dir
+                .clone()
+                .or_else(|| it.path.parent().map(Path::to_path_buf)),
+        }
+    }
+
+    /// Cambia el nombre del archivo en el disco y en la lista.
+    pub fn rename(&mut self, i: usize, new_name: &str) -> Result<PathBuf, String> {
+        if self.is_running() {
+            return Err("Espere a que termine la conversión.".into());
+        }
+        let it = self
+            .items
+            .get(i)
+            .ok_or("El archivo ya no está en la lista.")?;
+        let new = crate::files::rename(&it.path, new_name)?;
+        let was = it.path.clone();
+        if self.items.iter().any(|x| x.path == new && x.path != was) {
+            return Err("Ese archivo ya está en la lista.".into());
+        }
+        self.items[i].path = new.clone();
+        Ok(new)
+    }
+
+    /// Borra del disco los archivos indicados y los quita de la lista. Devuelve (borrados, errores).
+    pub fn delete_files(&mut self, idx: &[usize]) -> (usize, Vec<String>) {
+        if self.is_running() {
+            return (0, vec!["Espere a que termine la conversión.".into()]);
+        }
+        let mut gone = Vec::new();
+        let mut errors = Vec::new();
+        for &i in idx {
+            let Some(it) = self.items.get(i) else {
+                continue;
+            };
+            match crate::files::delete(&it.path) {
+                Ok(()) => gone.push(i),
+                Err(e) => errors.push(format!("{}: {e}", file_name(&it.path))),
+            }
+        }
+        self.remove_many(&gone);
+        (gone.len(), errors)
     }
 
     pub fn options(&self) -> Options {
@@ -141,30 +307,35 @@ impl Model {
         }
     }
 
-    /// Lanza la conversión de todos los archivos en un hilo; se consulta con `poll`.
-    pub fn start(&mut self) {
-        let Some(to) = self.target.filter(|_| self.can_start()) else {
+    /// Lanza en un hilo la conversión de los archivos indicados, cada uno a su formato; se
+    /// consulta con `poll`. Los demás archivos no se tocan.
+    pub fn start(&mut self, idx: &[usize]) {
+        if !self.can_start(idx) {
             return;
-        };
+        }
         let (tx, rx) = channel();
         let reg = Arc::clone(&self.reg);
         let opts = self.options();
         let overwrite = self.overwrite;
-        let jobs: Vec<(usize, PathBuf, Option<Format>)> = self
-            .items
-            .iter()
-            .enumerate()
-            .map(|(i, it)| (i, it.path.clone(), it.format))
-            .collect();
-        for it in &mut self.items {
-            it.status = Status::Pending;
+        let mut seen = vec![false; self.items.len()];
+        let mut jobs: Vec<(usize, PathBuf, Option<Format>, Format)> = Vec::new();
+        for &i in idx {
+            if let Some(it) = self.items.get(i) {
+                if let (Some(to), false) = (it.target, seen[i]) {
+                    seen[i] = true;
+                    jobs.push((i, it.path.clone(), it.format, to));
+                }
+            }
+        }
+        for (i, ..) in &jobs {
+            self.items[*i].status = Status::Pending;
         }
         let out_dir = self.out_dir.clone();
         self.cancel.store(false, Ordering::Relaxed);
         let cancel = Arc::clone(&self.cancel);
         self.rx = Some(rx);
         thread::spawn(move || {
-            for (i, input, from) in jobs {
+            for (i, input, from, to) in jobs {
                 if cancel.load(Ordering::Relaxed) {
                     let _ = tx.send((i, Status::Cancelled));
                     continue;
@@ -288,49 +459,159 @@ mod tests {
         panic!("la conversión no terminó");
     }
 
+    fn done(m: &Model, i: usize) -> bool {
+        matches!(m.items[i].status, Status::Done { .. })
+    }
+
+    fn three(d: &Path) -> Model {
+        fs::write(d.join("a.md"), "# Hola\n").unwrap();
+        fs::write(d.join("b.md"), "# Dos\n").unwrap();
+        fs::write(d.join("c.csv"), "x,y\n1,2\n").unwrap();
+        let mut m = Model::new(onwc_engine::registry());
+        assert_eq!(m.add(["a.md", "b.md", "c.csv"].map(|n| d.join(n))), 3);
+        m
+    }
+
     #[test]
-    fn destinos_comunes_y_conversion_en_lote() {
+    fn cada_archivo_tiene_su_formato_y_se_convierte_solo_la_seleccion() {
+        let d = tmp("especifico");
+        let mut m = three(&d);
+        assert!(
+            m.items.iter().all(|i| i.target.is_some()),
+            "destino por defecto"
+        );
+        // Se elige un formato distinto para cada uno.
+        assert_eq!(m.set_target(&[0], Format::Docx), 1);
+        assert_eq!(m.set_target(&[1], Format::Pdf), 1);
+        assert_eq!(m.set_target(&[2], Format::Xlsx), 1);
+        // Solo se convierte el segundo.
+        m.select_only(1);
+        let sel = m.selected_indices();
+        assert_eq!(sel, [1]);
+        m.start(&sel);
+        wait(&mut m);
+        assert!(done(&m, 1) && d.join("b.pdf").exists());
+        assert_eq!(m.items[0].status, Status::Pending);
+        assert_eq!(m.items[2].status, Status::Pending);
+        assert!(!d.join("a.docx").exists() && !d.join("c.xlsx").exists());
+        // Ahora todos: cada cual a su formato; el ya convertido falla por existir y no se pisa.
+        m.start(&m.all_indices());
+        wait(&mut m);
+        assert!(done(&m, 0) && done(&m, 2));
+        assert!(matches!(&m.items[1].status, Status::Failed(e) if e.contains("ya existe")));
+        assert!(d.join("a.docx").exists() && d.join("c.xlsx").exists());
+        assert_eq!(m.summary(), "2 convertido(s), 1 con error");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn formatos_comunes_de_la_seleccion_y_destino_heredado() {
+        let d = tmp("comunes");
+        let mut m = three(&d);
+        // Dos Markdown comparten destinos de documento; con el CSV solo los comunes a ambos.
+        let md = m.common_targets(&[0, 1]);
+        assert!(md.contains(&Format::Docx) && md.contains(&Format::Pdf));
+        let mixto = m.common_targets(&[0, 2]);
+        assert!(mixto.contains(&Format::Pdf) && mixto.contains(&Format::Html));
+        assert!(m.common_targets(&[]).is_empty());
+        // Un formato que no sirve a algún archivo se aplica solo a los que lo admiten.
+        fs::write(d.join("s.srt"), "1\n00:00:01,000 --> 00:00:02,000\nhola\n").unwrap();
+        m.add([d.join("s.srt")]);
+        assert_eq!(m.items.len(), 4);
+        assert_eq!(
+            m.set_target(&[0, 1, 2, 3], Format::Vtt),
+            1,
+            "solo el SRT admite VTT"
+        );
+        assert_eq!(m.items[3].target, Some(Format::Vtt));
+        assert_ne!(m.items[0].target, Some(Format::Vtt));
+        // shared_target: mismo formato o ninguno.
+        m.set_target(&[0, 1], Format::Html);
+        assert_eq!(m.shared_target(&[0, 1]), Some(Format::Html));
+        assert_eq!(m.shared_target(&[0, 2]), None);
+        // Los archivos nuevos heredan el último formato elegido solo si les sirve.
+        fs::write(d.join("d.md"), "x").unwrap();
+        m.add([d.join("d.md")]);
+        assert_eq!(
+            m.items[4].target,
+            Some(Format::Html),
+            "último elegido: HTML"
+        );
+        m.set_target(&[3], Format::Vtt);
+        fs::write(d.join("e.md"), "x").unwrap();
+        m.add([d.join("e.md")]);
+        assert_ne!(
+            m.items[5].target,
+            Some(Format::Vtt),
+            "VTT no sirve a un Markdown"
+        );
+        assert!(m.items[5].target.is_some());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn seleccion_con_clic_control_y_mayus() {
+        let d = tmp("seleccion");
+        let mut m = three(&d);
+        fs::write(d.join("d.md"), "x").unwrap();
+        fs::write(d.join("e.md"), "x").unwrap();
+        m.add([d.join("d.md"), d.join("e.md")]);
+        m.select_only(1);
+        assert_eq!(m.selected_indices(), [1]);
+        m.toggle(3);
+        assert_eq!(m.selected_indices(), [1, 3]);
+        m.toggle(1);
+        assert_eq!(m.selected_indices(), [3]);
+        m.select_only(1);
+        m.select_range(3);
+        assert_eq!(m.selected_indices(), [1, 2, 3]);
+        m.select_range(0);
+        assert_eq!(
+            m.selected_indices(),
+            [0, 1],
+            "el rango parte siempre del ancla"
+        );
+        assert!(!m.all_selected());
+        m.select_all();
+        assert!(m.all_selected());
+        m.select_none();
+        assert!(m.selected_indices().is_empty());
+        // Quitar varios a la vez deja el resto en orden.
+        m.remove_many(&[0, 2, 4]);
+        let names: Vec<_> = m.items.iter().map(|i| file_name(&i.path)).collect();
+        assert_eq!(names, ["b.md", "d.md"]);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn sin_repetidos_ni_inexistentes_y_desconocidos_se_omiten() {
         let d = tmp("lote");
         fs::write(d.join("a.md"), "# Hola\n").unwrap();
-        fs::write(d.join("b.html"), "<p>x</p>").unwrap();
         fs::write(d.join("c.xyz"), "?").unwrap();
         let mut m = Model::new(onwc_engine::registry());
-        m.add([
-            d.join("a.md"),
-            d.join("b.html"),
-            d.join("a.md"),
-            d.join("no-existe.md"),
-        ]);
-        assert_eq!(m.items.len(), 2, "sin repetidos ni inexistentes");
-        let c = m.common_targets();
-        assert!(c.contains(&Format::Docx) && c.contains(&Format::Pdf));
-        assert!(m.target.is_some());
-        m.target = Some(Format::Docx);
-        m.start();
-        assert!(m.is_running());
-        wait(&mut m);
-        assert!(
-            m.items
-                .iter()
-                .all(|i| matches!(i.status, Status::Done { .. })),
-            "{:?}",
-            m.items
+        assert_eq!(
+            m.add([
+                d.join("a.md"),
+                d.join("a.md"),
+                d.join("./a.md"),
+                d.join("no-existe.md"),
+                d.join("c.xyz"),
+            ]),
+            2,
+            "sin repetidos (aunque la ruta se escriba distinto) ni inexistentes"
         );
-        assert!(d.join("a.docx").exists() && d.join("b.docx").exists());
-        assert_eq!(m.summary(), "2 convertido(s)");
-        // Segunda vez: ya existen y no se sobrescribe.
-        m.start();
+        assert_eq!(m.unknown_files(), 1);
+        assert_eq!(m.items[1].target, None);
+        assert!(m.item_targets(1).is_empty());
+        // El desconocido no impide convertir los demás.
+        let all = m.all_indices();
+        assert_eq!(m.convertible(&all), 1);
+        m.set_target(&[0], Format::Docx);
+        m.start(&all);
         wait(&mut m);
-        assert!(m
-            .items
-            .iter()
-            .all(|i| matches!(&i.status, Status::Failed(e) if e.contains("ya existe"))));
-        assert_eq!(m.summary(), "0 convertido(s), 2 con error");
-        // Un formato desconocido anula los destinos comunes.
-        m.add([d.join("c.xyz")]);
-        assert!(m.common_targets().is_empty() && m.unknown_files() == 1 && m.target.is_none());
-        m.remove(2);
-        assert!(m.target.is_some());
+        assert!(done(&m, 0) && m.items[1].status == Status::Pending);
+        // Solo el desconocido: no hay nada que convertir.
+        assert!(!m.can_start(&[1]));
         fs::remove_dir_all(d).unwrap();
     }
 
@@ -346,8 +627,14 @@ mod tests {
         }
         let mut m = Model::new(onwc_engine::registry());
         m.add((0..40).map(|i| d.join(format!("f{i}.md"))));
-        m.target = Some(Format::Pdf);
-        m.start();
+        let all = m.all_indices();
+        m.set_target(&all, Format::Pdf);
+        m.start(&all);
+        assert!(m.is_running());
+        // Mientras se convierte no se puede cambiar nada que mueva índices.
+        m.remove_many(&[0]);
+        assert_eq!(m.set_target(&[1], Format::Docx), 0);
+        assert_eq!(m.items.len(), 40);
         m.cancel();
         wait(&mut m);
         let cancelled = m
@@ -355,43 +642,69 @@ mod tests {
             .iter()
             .filter(|i| i.status == Status::Cancelled)
             .count();
-        let done = m
-            .items
-            .iter()
-            .filter(|i| matches!(i.status, Status::Done { .. }))
-            .count();
+        let hechos = (0..40).filter(|&i| done(&m, i)).count();
         assert!(
-            cancelled > 0 && cancelled + done == 40,
-            "canceladas {cancelled}, hechas {done}"
+            cancelled > 0 && cancelled + hechos == 40,
+            "canceladas {cancelled}, hechas {hechos}"
         );
         assert!(m.summary().contains("cancelado"));
         // Se puede volver a lanzar: reinicia la bandera.
         m.overwrite = true;
-        m.start();
+        m.start(&all);
         wait(&mut m);
-        assert!(m
-            .items
-            .iter()
-            .all(|i| matches!(i.status, Status::Done { .. })));
+        assert!((0..40).all(|i| done(&m, i)));
         fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
-    fn carpeta_de_salida_y_destino_que_deja_de_valer() {
+    fn carpeta_de_salida_y_su_ubicacion_por_archivo() {
         let d = tmp("salida");
         fs::write(d.join("t.csv"), "a,b\n1,2\n").unwrap();
-        fs::write(d.join("n.txt"), "hola\n").unwrap();
         let mut m = Model::new(onwc_engine::registry());
         m.add([d.join("t.csv")]);
-        m.target = Some(Format::Xlsx);
+        assert_eq!(
+            m.output_dir(0),
+            Some(d.clone()),
+            "antes de convertir: junto al original"
+        );
         m.out_dir = Some(d.join("fuera"));
-        m.start();
+        assert_eq!(m.output_dir(0), Some(d.join("fuera")));
+        m.set_target(&[0], Format::Xlsx);
+        m.start(&[0]);
         wait(&mut m);
         assert!(d.join("fuera/t.xlsx").exists(), "{:?}", m.items);
-        // Al añadir un TXT, CSV→JSON ya no es común para ambos: el destino se corrige.
-        m.target = Some(Format::Csv);
-        m.add([d.join("n.txt")]);
-        assert!(m.target.is_none_or(|t| m.common_targets().contains(&t)));
+        // Con el resultado hecho, se informa de donde quedó realmente.
+        m.out_dir = None;
+        assert_eq!(m.output_dir(0), Some(d.join("fuera")));
+        assert_eq!(m.output_dir(9), None);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn renombrar_y_borrar_actualizan_disco_y_lista() {
+        let d = tmp("archivos");
+        let mut m = three(&d);
+        let nuevo = m.rename(0, "primero.md").unwrap();
+        assert_eq!(nuevo, d.join("primero.md"));
+        assert_eq!(m.items[0].path, nuevo);
+        assert!(d.join("primero.md").exists() && !d.join("a.md").exists());
+        assert!(m.rename(0, "b.md").unwrap_err().contains("Ya existe"));
+        assert!(m.rename(7, "x.md").is_err());
+        // Borrar: sale del disco y de la lista; lo que no se pueda borrar se informa.
+        let (n, errs) = m.delete_files(&[1, 2]);
+        assert_eq!((n, errs.len()), (2, 0));
+        assert_eq!(m.items.len(), 1);
+        assert!(
+            !d.join("b.md").exists() && !d.join("c.csv").exists() && d.join("primero.md").exists()
+        );
+        fs::remove_file(d.join("primero.md")).unwrap();
+        let (n, errs) = m.delete_files(&[0]);
+        assert_eq!(
+            (n, errs.len()),
+            (0, 1),
+            "ya no existe: error y sigue en la lista"
+        );
+        assert_eq!(m.items.len(), 1);
         fs::remove_dir_all(d).unwrap();
     }
 }

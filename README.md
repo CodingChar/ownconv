@@ -68,6 +68,24 @@ Códigos de salida: 0 todo bien, 1 algún archivo falló, 2 uso incorrecto.
 No sobrescribe archivos existentes salvo con `--force`; escribe en un temporal y
 renombra al terminar. Los avisos de pérdida salen por stderr (`-q` los oculta).
 
+## Interfaz gráfica
+
+Arrastre archivos a la ventana, use «Añadir archivos…» o «Pegar» (también Ctrl+V con archivos copiados en el
+explorador). Cada archivo tiene su propia casilla y su propio desplegable de formato, así que se puede convertir
+solo una parte de la lista y cada uno a un formato distinto:
+
+- Casilla o clic en el nombre para seleccionar; Ctrl + clic suma o quita, Mayús + clic marca un rango y
+  Ctrl+A marca todo. «Formato de la selección» cambia el destino de todos los marcados a la vez.
+- «Convertir selección» procesa solo los marcados; «Convertir todo», la lista entera. Los archivos de formato
+  desconocido se omiten y se avisa, sin bloquear a los demás.
+- Clic derecho sobre un archivo (se aplica a toda la selección si está marcado): convertir, convertir a otro
+  formato, abrir, **abrir la carpeta del original o del resultado** (el explorador deja el archivo seleccionado),
+  copiar, cortar, pegar, copiar la ruta, renombrar, propiedades, quitar de la lista y eliminar del disco
+  (con confirmación; es definitivo).
+- Copiar deja los archivos en el portapapeles del sistema para pegarlos en el explorador. Cortar los saca de la
+  lista y los deja en el portapapeles, pero no mueve ni borra nada del disco. Renombrar nunca pisa un archivo
+  existente.
+
 ## Menú contextual
 
 `onwc shell install` actúa solo sobre el usuario actual, sin permisos de administrador.
