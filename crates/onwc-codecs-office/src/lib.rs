@@ -41,7 +41,7 @@ pub fn read_document(f: Format, input: &mut dyn BufRead) -> Result<Document> {
     })
 }
 
-fn write_doc(f: Format, doc: &Document, out: &mut dyn Write) -> Result<()> {
+pub fn write_document(f: Format, doc: &Document, out: &mut dyn Write) -> Result<()> {
     match f {
         Format::Txt => out.write_all(render::to_txt(doc).as_bytes())?,
         Format::Markdown => out.write_all(render::to_markdown(doc).as_bytes())?,
@@ -93,7 +93,7 @@ impl Converter for ViaModel {
         _opts: &Options,
     ) -> Result<()> {
         let doc = read_document(self.from, input)?;
-        write_doc(self.to, &doc, output)
+        write_document(self.to, &doc, output)
     }
 }
 

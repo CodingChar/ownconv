@@ -15,7 +15,7 @@ pub fn skip_bom(input: &mut dyn BufRead) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn run(
+fn run_inner(
     route: &Route<'_>,
     input: &mut dyn BufRead,
     output: &mut dyn Write,
@@ -57,4 +57,22 @@ pub fn run(
     };
     output.write_all(&text::encode(&s, &opts.to_encoding)?)?;
     Ok(())
+}
+
+/// Ejecuta la conversión. Un archivo dañado puede hacer fallar a un analizador
+/// externo; aquí ese fallo se convierte en un error normal en vez de cerrar el programa.
+pub fn run(
+    route: &Route<'_>,
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
+    opts: &Options,
+) -> Result<()> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_inner(route, input, output, opts)
+    }))
+    .unwrap_or_else(|_| {
+        Err(Error::Invalid(
+            "el archivo está dañado o tiene una estructura que no se puede procesar".into(),
+        ))
+    })
 }

@@ -116,7 +116,7 @@ fn cell_text(c: &Cell) -> String {
 }
 
 /// Un texto es número solo si se escribe de forma canónica; así «007» o «1e5» siguen siendo texto.
-fn infer(s: &str) -> Cell {
+pub fn infer(s: &str) -> Cell {
     if s.is_empty() {
         return Cell::Empty;
     }
@@ -289,6 +289,20 @@ fn delimiter(f: Format) -> u8 {
     }
 }
 
+/// Escribe filas de texto como CSV o TSV.
+pub fn write_delimited(rows: &[Vec<String>], delim: u8, out: &mut dyn Write) -> Result<()> {
+    let mut w = csv::WriterBuilder::new()
+        .delimiter(delim)
+        .flexible(true)
+        .from_writer(out);
+    for r in rows {
+        w.write_record(r)
+            .map_err(|e| Error::Invalid(e.to_string()))?;
+    }
+    w.flush()?;
+    Ok(())
+}
+
 /// XLSX, XLS u ODS → CSV o TSV (una hoja).
 pub struct SheetToTable {
     pub from: Format,
@@ -438,6 +452,37 @@ impl Converter for BookToHtml {
 #[allow(dead_code)]
 fn _read(_: &mut dyn Read) {}
 
+/// CSV o TSV → bytes de un XLSX (para reutilizar la lectura de celdas).
+pub fn table_to_xlsx(from: Format, input: &mut dyn BufRead) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    TableToSheet {
+        from,
+        to: Format::Xlsx,
+    }
+    .convert(input, &mut out, &Options::default())?;
+    Ok(out)
+}
+
+/// Libro → documento: un título por hoja (si hay varias) y una tabla con su contenido.
+pub fn book_to_document(sheets: &[Sheet]) -> crate::model::Document {
+    use crate::model::{Block, Document, Inline};
+    let mut blocks = Vec::new();
+    for sh in sheets {
+        if sheets.len() > 1 {
+            blocks.push(Block::Heading(2, vec![Inline::Text(sh.name.clone())]));
+        }
+        let rows: Vec<Vec<Vec<Inline>>> = sh
+            .rows
+            .iter()
+            .map(|r| r.iter().map(|c| vec![Inline::Text(cell_text(c))]).collect())
+            .collect();
+        if !rows.is_empty() {
+            blocks.push(Block::Table(rows));
+        }
+    }
+    Document { blocks }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,35 +547,4 @@ mod tests {
         assert_eq!(sheet_name("'", &[]), "Hoja");
         assert_eq!(sheet_name(&"x".repeat(40), &[]).chars().count(), 31);
     }
-}
-
-/// CSV o TSV → bytes de un XLSX (para reutilizar la lectura de celdas).
-pub fn table_to_xlsx(from: Format, input: &mut dyn BufRead) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    TableToSheet {
-        from,
-        to: Format::Xlsx,
-    }
-    .convert(input, &mut out, &Options::default())?;
-    Ok(out)
-}
-
-/// Libro → documento: un título por hoja (si hay varias) y una tabla con su contenido.
-pub fn book_to_document(sheets: &[Sheet]) -> crate::model::Document {
-    use crate::model::{Block, Document, Inline};
-    let mut blocks = Vec::new();
-    for sh in sheets {
-        if sheets.len() > 1 {
-            blocks.push(Block::Heading(2, vec![Inline::Text(sh.name.clone())]));
-        }
-        let rows: Vec<Vec<Vec<Inline>>> = sh
-            .rows
-            .iter()
-            .map(|r| r.iter().map(|c| vec![Inline::Text(cell_text(c))]).collect())
-            .collect();
-        if !rows.is_empty() {
-            blocks.push(Block::Table(rows));
-        }
-    }
-    Document { blocks }
 }
