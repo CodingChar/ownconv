@@ -35,7 +35,8 @@ fn todas_las_rutas_posibles_funcionan() {
             if let Ok(route) = r.route(a, b) {
                 let sample: &[u8] = match a {
                     Json => r#"[{"a":"1","b":"ñ"}]"#.as_bytes(),
-                    Html => b"<p>hola</p>",
+                    Html => b"<p>hola</p><table><tr><td>1</td></tr></table>",
+                    Markdown => "| a |\n|---|\n| ñ |\n".as_bytes(),
                     _ => "a,b\n1,ñ\n".as_bytes(),
                 };
                 let mut out = Vec::new();
