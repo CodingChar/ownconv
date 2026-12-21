@@ -27,7 +27,11 @@ fn nest(items: Vec<Item>) -> Vec<Block> {
                 *i += 1;
             }
         }
-        Block::List { ordered, start: 1, items: out }
+        Block::List {
+            ordered,
+            start: 1,
+            items: out,
+        }
     }
     let mut blocks = Vec::new();
     let mut i = 0;
@@ -57,7 +61,11 @@ fn infer_title(s: &mut Slide) {
     }
     if let Some(Block::Para(p)) = s.body.first() {
         let t = plain(p);
-        if t.chars().count() <= 80 && !t.contains('\n') && !t.trim().is_empty() && !t.trim_end().ends_with('.') {
+        if t.chars().count() <= 80
+            && !t.contains('\n')
+            && !t.trim().is_empty()
+            && !t.trim_end().ends_with('.')
+        {
             s.title = p.clone();
             s.body.remove(0);
         }
@@ -69,7 +77,11 @@ fn assemble(slides: Vec<Slide>) -> Document {
     let n = slides.len();
     for (i, mut s) in slides.into_iter().enumerate() {
         infer_title(&mut s);
-        let title = if plain(&s.title).trim().is_empty() { vec![Inline::Text(format!("Diapositiva {}", i + 1))] } else { s.title };
+        let title = if plain(&s.title).trim().is_empty() {
+            vec![Inline::Text(format!("Diapositiva {}", i + 1))]
+        } else {
+            s.title
+        };
         blocks.push(Block::Heading(1, title));
         blocks.extend(s.body);
         if !plain(&s.notes).trim().is_empty() {
@@ -126,7 +138,11 @@ fn rels(bytes: &[u8]) -> Result<HashMap<String, String>> {
 }
 
 fn resolve(base_dir: &str, target: &str) -> String {
-    let mut parts: Vec<&str> = if target.starts_with('/') { Vec::new() } else { base_dir.split('/').filter(|s| !s.is_empty()).collect() };
+    let mut parts: Vec<&str> = if target.starts_with('/') {
+        Vec::new()
+    } else {
+        base_dir.split('/').filter(|s| !s.is_empty()).collect()
+    };
     for p in target.split('/') {
         match p {
             "" | "." => {}
@@ -210,7 +226,9 @@ fn pptx_shapes(bytes: &[u8], notes: bool) -> Result<(Vec<Inline>, Vec<Item>, Vec
                     bold = attr(&a, "b") == Some("1");
                     italic = attr(&a, "i") == Some("1");
                 }
-                "a:fld" => skip_field = matches!(attr(&a, "type"), Some(t) if t.starts_with("slidenum") || t.starts_with("datetime")),
+                "a:fld" => {
+                    skip_field = matches!(attr(&a, "type"), Some(t) if t.starts_with("slidenum") || t.starts_with("datetime"))
+                }
                 "a:t" => in_t = true,
                 "a:br" => {
                     if let Some(p) = para.as_mut() {
@@ -232,7 +250,10 @@ fn pptx_shapes(bytes: &[u8], notes: bool) -> Result<(Vec<Inline>, Vec<Item>, Vec
                         if let Some(c) = cell.as_mut() {
                             c.push(merge_inlines(p.inl));
                         } else if in_sp {
-                            shape_paras.push(Para { inl: merge_inlines(p.inl), ..p });
+                            shape_paras.push(Para {
+                                inl: merge_inlines(p.inl),
+                                ..p
+                            });
                         }
                     }
                 }
@@ -259,10 +280,13 @@ fn pptx_shapes(bytes: &[u8], notes: bool) -> Result<(Vec<Inline>, Vec<Item>, Vec
                     let paras = std::mem::take(&mut shape_paras);
                     match k {
                         Some("sldNum" | "dt" | "ftr" | "hdr" | "sldImg") => {}
-                        Some("title" | "ctrTitle") if !notes => title.extend(paras.into_iter().map(|p| p.inl)),
+                        Some("title" | "ctrTitle") if !notes => {
+                            title.extend(paras.into_iter().map(|p| p.inl))
+                        }
                         _ if notes && !matches!(k, Some("body")) => {}
                         _ => {
-                            let bulleted_by_default = matches!(k, Some("body") | Some("obj")) && !notes;
+                            let bulleted_by_default =
+                                matches!(k, Some("body") | Some("obj")) && !notes;
                             for p in paras {
                                 if plain(&p.inl).trim().is_empty() {
                                     continue;
@@ -270,10 +294,16 @@ fn pptx_shapes(bytes: &[u8], notes: bool) -> Result<(Vec<Inline>, Vec<Item>, Vec
                                 let bullet = match (p.bullet, p.no_bullet) {
                                     (Some(o), _) => Some(o),
                                     (None, true) => None,
-                                    (None, false) if bulleted_by_default || p.level > 0 => Some(false),
+                                    (None, false) if bulleted_by_default || p.level > 0 => {
+                                        Some(false)
+                                    }
                                     _ => None,
                                 };
-                                items.push(Item { level: p.level, bullet, inl: p.inl });
+                                items.push(Item {
+                                    level: p.level,
+                                    bullet,
+                                    inl: p.inl,
+                                });
                             }
                         }
                     }
@@ -288,8 +318,12 @@ fn pptx_shapes(bytes: &[u8], notes: bool) -> Result<(Vec<Inline>, Vec<Item>, Vec
 
 pub fn read_pptx(bytes: Vec<u8>) -> Result<Document> {
     let mut z = zipio::open(bytes)?;
-    let pres = zipio::entry(&mut z, "ppt/presentation.xml")?.ok_or_else(|| Error::Invalid("el PPTX no contiene ppt/presentation.xml".into()))?;
-    let prels = zipio::entry(&mut z, "ppt/_rels/presentation.xml.rels")?.map(|b| rels(&b)).transpose()?.unwrap_or_default();
+    let pres = zipio::entry(&mut z, "ppt/presentation.xml")?
+        .ok_or_else(|| Error::Invalid("el PPTX no contiene ppt/presentation.xml".into()))?;
+    let prels = zipio::entry(&mut z, "ppt/_rels/presentation.xml.rels")?
+        .map(|b| rels(&b))
+        .transpose()?
+        .unwrap_or_default();
     let mut order = Vec::new();
     for e in parse(&pres)? {
         if let Ev::Start(n, a) = e {
@@ -305,7 +339,8 @@ pub fn read_pptx(bytes: Vec<u8>) -> Result<Document> {
     }
     let mut slides = Vec::new();
     for path in order {
-        let xml = zipio::entry(&mut z, &path)?.ok_or_else(|| Error::Invalid(format!("falta {path}")))?;
+        let xml =
+            zipio::entry(&mut z, &path)?.ok_or_else(|| Error::Invalid(format!("falta {path}")))?;
         let (title, items, tables) = pptx_shapes(&xml, false)?;
         let mut body = nest(items);
         body.extend(tables);
@@ -330,7 +365,8 @@ pub fn read_pptx(bytes: Vec<u8>) -> Result<Document> {
 
 pub fn read_odp(bytes: Vec<u8>) -> Result<Document> {
     let mut z = zipio::open(bytes)?;
-    let content = zipio::entry(&mut z, "content.xml")?.ok_or_else(|| Error::Invalid("el ODP no contiene content.xml".into()))?;
+    let content = zipio::entry(&mut z, "content.xml")?
+        .ok_or_else(|| Error::Invalid("el ODP no contiene content.xml".into()))?;
     let evs = parse(&content)?;
     let mut slides: Vec<Slide> = Vec::new();
     let mut cur: Option<Slide> = None;
@@ -353,7 +389,11 @@ pub fn read_odp(bytes: Vec<u8>) -> Result<Document> {
         match e {
             Ev::Start(n, a) => match n.as_str() {
                 "draw:page" => {
-                    cur = Some(Slide { title: Vec::new(), body: Vec::new(), notes: Vec::new() });
+                    cur = Some(Slide {
+                        title: Vec::new(),
+                        body: Vec::new(),
+                        notes: Vec::new(),
+                    });
                     items.clear();
                     title.clear();
                     notes.clear();
@@ -408,9 +448,17 @@ pub fn read_odp(bytes: Vec<u8>) -> Result<Document> {
                         notes.push(p);
                     } else if matches!(class.as_deref(), Some("title")) {
                         title.push(p);
-                    } else if !matches!(class.as_deref(), Some("page-number" | "footer" | "header" | "date-time")) && !plain(&p).trim().is_empty() {
+                    } else if !matches!(
+                        class.as_deref(),
+                        Some("page-number" | "footer" | "header" | "date-time")
+                    ) && !plain(&p).trim().is_empty()
+                    {
                         let listed = list_depth > 0;
-                        items.push(Item { level: list_depth.saturating_sub(1), bullet: listed.then_some(false), inl: p });
+                        items.push(Item {
+                            level: list_depth.saturating_sub(1),
+                            bullet: listed.then_some(false),
+                            inl: p,
+                        });
                     }
                 }
                 "table:table-cell" => {
@@ -488,7 +536,14 @@ mod tests {
             "<p:sld {NS}><p:cSld><p:spTree>{}<p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>a</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>b</a:t></a:r></a:p></a:txBody></a:tc></a:tr><a:tr><a:tc><a:txBody><a:p><a:r><a:t>1</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>dos</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>",
             sp("type=\"ctrTitle\"", "<a:p><a:r><a:t>Datos</a:t></a:r></a:p>"),
         );
-        let notes = format!("<p:notes {NS}><p:cSld><p:spTree>{}{}</p:spTree></p:cSld></p:notes>", sp("type=\"sldImg\"", ""), sp("type=\"body\" idx=\"1\"", "<a:p><a:r><a:t>Decir hola</a:t></a:r></a:p>"));
+        let notes = format!(
+            "<p:notes {NS}><p:cSld><p:spTree>{}{}</p:spTree></p:cSld></p:notes>",
+            sp("type=\"sldImg\"", ""),
+            sp(
+                "type=\"body\" idx=\"1\"",
+                "<a:p><a:r><a:t>Decir hola</a:t></a:r></a:p>"
+            )
+        );
         zip(&[
             ("ppt/presentation.xml", &format!("<p:presentation {NS}><p:sldIdLst><p:sldId id=\"257\" r:id=\"rId3\"/><p:sldId id=\"256\" r:id=\"rId2\"/></p:sldIdLst></p:presentation>")),
             ("ppt/_rels/presentation.xml.rels", "<Relationships><Relationship Id=\"rId2\" Target=\"slides/slide2.xml\"/><Relationship Id=\"rId3\" Target=\"slides/slide1.xml\"/></Relationships>"),

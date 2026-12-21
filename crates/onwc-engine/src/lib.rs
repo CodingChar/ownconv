@@ -15,6 +15,7 @@ pub fn registry() -> Registry {
     onwc_codecs_office::register_all(&mut r);
     onwc_codecs_pdf::register_all(&mut r);
     onwc_codecs_subs::register_all(&mut r);
+    onwc_codecs_audio::register_all(&mut r);
     r
 }
 

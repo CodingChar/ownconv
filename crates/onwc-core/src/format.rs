@@ -20,6 +20,12 @@ pub enum Format {
     Pdf,
     Pptx,
     Odp,
+    Wav,
+    Flac,
+    Aiff,
+    Mp3,
+    Ogg,
+    Aac,
     Srt,
     Vtt,
     Ass,
@@ -42,6 +48,12 @@ impl Format {
         Format::Pdf,
         Format::Pptx,
         Format::Odp,
+        Format::Wav,
+        Format::Flac,
+        Format::Aiff,
+        Format::Mp3,
+        Format::Ogg,
+        Format::Aac,
         Format::Srt,
         Format::Vtt,
         Format::Ass,
@@ -64,6 +76,12 @@ impl Format {
             Self::Pdf => "PDF",
             Self::Pptx => "PPTX",
             Self::Odp => "ODP",
+            Self::Wav => "WAV",
+            Self::Flac => "FLAC",
+            Self::Aiff => "AIFF",
+            Self::Mp3 => "MP3",
+            Self::Ogg => "OGG",
+            Self::Aac => "AAC",
             Self::Srt => "SRT",
             Self::Vtt => "VTT",
             Self::Ass => "ASS",
@@ -88,6 +106,12 @@ impl Format {
             Self::Pdf => &["pdf"],
             Self::Pptx => &["pptx", "pptm"],
             Self::Odp => &["odp"],
+            Self::Wav => &["wav", "wave"],
+            Self::Flac => &["flac"],
+            Self::Aiff => &["aiff", "aif", "aifc"],
+            Self::Mp3 => &["mp3"],
+            Self::Ogg => &["ogg", "oga"],
+            Self::Aac => &["aac", "m4a"],
             Self::Srt => &["srt"],
             Self::Vtt => &["vtt"],
             Self::Ass => &["ass", "ssa"],
@@ -98,7 +122,20 @@ impl Format {
     pub fn is_text(self) -> bool {
         !matches!(
             self,
-            Self::Docx | Self::Odt | Self::Xlsx | Self::Xls | Self::Ods | Self::Pdf | Self::Pptx | Self::Odp
+            Self::Docx
+                | Self::Odt
+                | Self::Xlsx
+                | Self::Xls
+                | Self::Ods
+                | Self::Pdf
+                | Self::Pptx
+                | Self::Odp
+                | Self::Wav
+                | Self::Flac
+                | Self::Aiff
+                | Self::Mp3
+                | Self::Ogg
+                | Self::Aac
         )
     }
 

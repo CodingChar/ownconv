@@ -26,8 +26,13 @@ Conversiones disponibles (todas locales, en Rust puro):
 - Subtítulos: SRT, WebVTT y ASS/SSA entre sí y a TXT (se conservan negrita, cursiva y subrayado;
   se pierden posiciones, colores y efectos).
 
+- Audio: WAV, FLAC, AIFF, MP3, OGG Vorbis, AAC/M4A y ALAC se leen; WAV, FLAC y AIFF se escriben.
+  Entre formatos sin pérdida el resultado es idéntico muestra a muestra (verificado contra ffmpeg).
+  WAV y AIFF se escriben en streaming; FLAC necesita las muestras en memoria (tope ≈ 1 GiB).
+
 Fuera de alcance por ahora (sin implementación en Rust puro): DOC y PPT antiguos, escribir presentaciones, OCR,
-imágenes, audio y video (salvo subtítulos). Quedan en la hoja de ruta; las conversiones sin ruta se informan como tal.
+imágenes, video, y escribir MP3/AAC/OGG/Opus/WMA (no hay codificadores en Rust puro de calidad suficiente;
+Opus y WMA tampoco se pueden leer). Quedan en la hoja de ruta; las conversiones sin ruta se informan como tal.
 
 ## Uso
 

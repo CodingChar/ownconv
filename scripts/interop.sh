@@ -60,4 +60,22 @@ if command -v pdftotext >/dev/null; then
     check "pdftotext lee el PDF de $f" "$want" "$T/$f.pdf.txt"
   done
 fi
+if command -v ffmpeg >/dev/null; then
+  ffmpeg -v error -y -f lavfi -i "sine=frequency=440:duration=2" -ac 2 -ar 44100 "$T/s.wav"
+  ffmpeg -v error -y -i "$T/s.wav" "$T/s.mp3"
+  ffmpeg -v error -y -i "$T/s.wav" -c:a alac "$T/s.m4a"
+  for f in flac aiff; do
+    "$ONWC" convert -q "$T/s.wav" --to $f
+    ffmpeg -v error -y -i "$T/s.$f" "$T/from_$f.wav" 2>"$T/ff_$f.err"
+    [ ! -s "$T/ff_$f.err" ] && echo "ok   ffmpeg lee $f de onwc sin errores" || { echo "FALLA ffmpeg se queja de $f"; fail=1; }
+    cmp -s <(ffmpeg -v error -i "$T/from_$f.wav" -f s16le - | md5sum) <(ffmpeg -v error -i "$T/s.wav" -f s16le - | md5sum) \
+      && echo "ok  $f idéntico muestra a muestra" || { echo "FALLA  $f difiere"; fail=1; }
+  done
+  "$ONWC" convert -q "$T/s.mp3" --to wav -o "$T/mp3.wav"
+  "$ONWC" convert -q "$T/s.m4a" --to flac -o "$T/m4a.flac"
+  for f in mp3.wav m4a.flac; do
+    d=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$T/$f")
+    case "$d" in 2.0*) echo "ok  duración de $f = $d";; *) echo "FALLA  duración de $f = $d"; fail=1;; esac
+  done
+fi
 exit $fail

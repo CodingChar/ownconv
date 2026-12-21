@@ -1,0 +1,15 @@
+[package]
+name = "onwc-codecs-audio"
+description = "Audio para OwnConv: decodifica WAV, FLAC, AIFF, MP3, OGG Vorbis, AAC y ALAC; escribe WAV, FLAC y AIFF"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+onwc-core = { path = "../onwc-core" }
+symphonia = { version = "0.6", default-features = false, features = ["wav", "flac", "aiff", "mp3", "ogg", "vorbis", "aac", "isomp4", "alac", "pcm"] }
+flacenc = { version = "0.5", default-features = false }
+
+[lints]
+workspace = true

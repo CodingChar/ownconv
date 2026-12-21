@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/onwc-core", "crates/onwc-codecs-text", "crates/onwc-codecs-office", "crates/onwc-codecs-pdf", "crates/onwc-engine", "crates/onwc-codecs-subs", "crates/onwc-gui", "crates/onwc-cli"]
+members = ["crates/onwc-core", "crates/onwc-codecs-text", "crates/onwc-codecs-office", "crates/onwc-codecs-pdf", "crates/onwc-engine", "crates/onwc-codecs-subs", "crates/onwc-codecs-audio", "crates/onwc-gui", "crates/onwc-cli"]
 
 [workspace.package]
 version = "0.1.0"
