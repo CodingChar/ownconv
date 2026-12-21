@@ -7,7 +7,7 @@ use onwc_core::{Error, Format, Result};
 use std::io::Write;
 
 /// (ancho, alto, componentes) de un JPEG baseline o progresivo de 8 bits.
-fn jpeg_info(b: &[u8]) -> Option<(u32, u32, u8)> {
+pub(crate) fn jpeg_info(b: &[u8]) -> Option<(u32, u32, u8)> {
     if b.get(..2)? != [0xFF, 0xD8] {
         return None;
     }

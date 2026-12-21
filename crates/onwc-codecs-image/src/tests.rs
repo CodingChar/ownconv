@@ -133,5 +133,6 @@ fn imagenes_malas_y_gigantes_dan_error() {
 fn jpeg_info_lee_dimensiones() {
     let png = png_of(&sample(33, 21, 255));
     let jpg = convert(Format::Png, Format::Jpeg, &png).unwrap();
-    assert_eq!(pdf::image_pdf(&jpg, Format::Jpeg).is_ok(), true);
+    assert_eq!(pdf::jpeg_info(&jpg), Some((33, 21, 3)));
+    assert_eq!(pdf::jpeg_info(b"no jpeg"), None);
 }
