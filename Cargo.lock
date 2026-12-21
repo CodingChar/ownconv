@@ -2058,6 +2058,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "onwc-codecs-subs"
+version = "0.1.0"
+dependencies = [
+ "onwc-core",
+]
+
+[[package]]
 name = "onwc-codecs-text"
 version = "0.1.0"
 dependencies = [
@@ -2081,6 +2088,7 @@ version = "0.1.0"
 dependencies = [
  "onwc-codecs-office",
  "onwc-codecs-pdf",
+ "onwc-codecs-subs",
  "onwc-codecs-text",
  "onwc-core",
 ]

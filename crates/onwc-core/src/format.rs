@@ -18,6 +18,9 @@ pub enum Format {
     Xls,
     Ods,
     Pdf,
+    Srt,
+    Vtt,
+    Ass,
 }
 
 impl Format {
@@ -35,6 +38,9 @@ impl Format {
         Format::Xls,
         Format::Ods,
         Format::Pdf,
+        Format::Srt,
+        Format::Vtt,
+        Format::Ass,
     ];
 
     pub fn name(self) -> &'static str {
@@ -52,6 +58,9 @@ impl Format {
             Self::Xls => "XLS",
             Self::Ods => "ODS",
             Self::Pdf => "PDF",
+            Self::Srt => "SRT",
+            Self::Vtt => "VTT",
+            Self::Ass => "ASS",
         }
     }
 
@@ -71,6 +80,9 @@ impl Format {
             Self::Xls => &["xls"],
             Self::Ods => &["ods"],
             Self::Pdf => &["pdf"],
+            Self::Srt => &["srt"],
+            Self::Vtt => &["vtt"],
+            Self::Ass => &["ass", "ssa"],
         }
     }
 
@@ -78,7 +90,7 @@ impl Format {
     pub fn is_text(self) -> bool {
         !matches!(
             self,
-            Self::Docx | Self::Odt | Self::Xlsx | Self::Xls | Self::Ods
+            Self::Docx | Self::Odt | Self::Xlsx | Self::Xls | Self::Ods | Self::Pdf
         )
     }
 

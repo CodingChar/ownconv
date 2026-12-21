@@ -6,40 +6,61 @@ Conversor local de documentos, audio, video y texto, escrito en Rust seguro
 Copyright (C) 2026 CodingChar. Licencia GPL-3.0-or-later (ver `LICENSE`).
 Cualquier copia o derivado debe conservar este aviso de autoría.
 
-## Estado: fase 1 (texto, tablas y marcado)
+## Estado
 
-Conversiones disponibles:
+Conversiones disponibles (todas locales, en Rust puro):
 
-- CSV ↔ TSV
-- CSV, TSV ↔ JSON (JSON → tabla solo si cada registro es una fila plana)
-- CSV, TSV → tabla HTML, tabla Markdown
-- TXT ↔ Markdown, TXT ↔ HTML, Markdown ↔ HTML
-- Codificación (UTF-8, UTF-16, Windows-1252, ISO-8859-1, ASCII) y saltos de línea (LF/CRLF)
-  en cualquier conversión de texto. Los caracteres que el destino no admite se informan.
+- Texto y tablas: CSV ↔ TSV, CSV/TSV ↔ JSON, CSV/TSV → tabla HTML o Markdown, tablas HTML/Markdown → CSV/TSV,
+  TXT ↔ Markdown ↔ HTML, codificación (UTF-8, UTF-16, Windows-1252, ISO-8859-1, ASCII) y saltos de línea LF/CRLF.
+- Documentos: DOCX, ODT y RTF ↔ TXT, Markdown, HTML y entre sí, sobre un modelo común
+  (títulos, párrafos, listas anidadas, citas, código, tablas, enlaces, negrita, cursiva).
+- Hojas de cálculo: XLSX, XLS (solo lectura), ODS ↔ CSV/TSV/HTML/JSON y entre sí; `--sheet` elige hoja,
+  `--all-sheets` exporta una por archivo.
+- PDF de salida: desde TXT, Markdown, HTML, RTF, DOCX, ODT, CSV, TSV, XLSX, XLS y ODS
+  (maquetación propia, fuentes estándar, A4, numeración de página, enlaces).
+- PDF de entrada (con texto): a TXT, Markdown, HTML, RTF, DOCX, ODT, y tablas a CSV/TSV/XLSX/ODS
+  reconstruidas por posición del texto. Un PDF escaneado se rechaza con un mensaje claro: no hay OCR.
 
-Pendiente de la fase 1: tablas HTML/Markdown → CSV/TSV, RTF, ASCII↔UTF-8 con avisos por muestra.
-Si el destino es HTML y se pide otra codificación distinta de UTF-8, el `<meta charset>` seguirá diciendo UTF-8.
+- Subtítulos: SRT, WebVTT y ASS/SSA entre sí y a TXT (se conservan negrita, cursiva y subrayado;
+  se pierden posiciones, colores y efectos).
+
+Fuera de alcance por ahora (sin implementación en Rust puro): DOC antiguo, PPTX/PPT/ODP, OCR,
+imágenes, audio y video (salvo subtítulos). Quedan en la hoja de ruta; las conversiones sin ruta se informan como tal.
 
 ## Uso
 
     onwc convert datos.csv --to json            # crea datos.json junto al original
     onwc convert *.csv --to tsv -o salida/ -j 2 # lote hacia una carpeta
+    onwc convert informe.docx --to pdf
+    onwc convert libro.xlsx --to csv --all-sheets -o hojas/
     onwc convert viejo.txt --to txt --from-encoding windows-1252 --eol lf -o nuevo.txt
     cat a.md | onwc convert - --from md --to html -o -
     onwc formats                                # formatos conocidos
-    onwc routes csv txt                         # ruta y pérdidas posibles
+    onwc routes docx pdf                        # ruta y pérdidas posibles
+    onwc shell install                          # «Extraer con OwnConv…» en el menú contextual
+    onwc shell uninstall
+    onwc-gui archivo.docx                       # interfaz gráfica, con archivos precargados
 
 No sobrescribe archivos existentes salvo con `--force`; escribe en un temporal y
 renombra al terminar. Los avisos de pérdida salen por stderr (`-q` los oculta).
 
+## Menú contextual
+
+`onwc shell install` actúa solo sobre el usuario actual, sin permisos de administrador.
+En Linux instala la entrada para los gestores detectados (Dolphin, Nautilus, Caja, Nemo, Thunar;
+`--all` para todos). En Windows escribe claves en `HKCU\Software\Classes\SystemFileAssociations`
+mediante `reg.exe` (en Windows 11 aparece en «Mostrar más opciones»). La entrada abre
+`onwc-gui` con el archivo ya cargado. El código de Windows solo está probado como generación
+de texto; no se ha podido ejecutar en una máquina Windows.
+
 ## Estructura
 
 - `onwc-core`: formatos, errores, registro y grafo de conversiones, tubería de ejecución.
-- `onwc-codecs-text`: códecs de esta familia (`register_all`). Cada familia nueva es un crate nuevo.
-- `onwc-cli`: el binario `onwc`.
+- `onwc-codecs-text`, `-office`, `-pdf`, `-subs`: una familia de códecs por crate.
+- `onwc-engine`: registro completo, conversión de archivos (escritura atómica) e integración con el shell.
+- `onwc-cli`: el binario `onwc`. `onwc-gui`: interfaz clásica (egui) con la lógica separada y probada.
 
-Medido con 79 MiB de CSV: CSV→TSV en 0,4 s y CSV→JSON en 1 s, con unos 3,6 MiB de memoria
-pico; binario de 1,4 MiB.
+`scripts/interop.sh` valida los resultados con LibreOffice y poppler cuando están instalados.
 
 ## Seguridad
 

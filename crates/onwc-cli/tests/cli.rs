@@ -110,3 +110,68 @@ fn rutas_y_formatos() {
             .contains("Markdown")
     );
 }
+
+#[test]
+fn opciones_de_texto_no_dañan_formatos_binarios() {
+    let d = tmpdir("binario");
+    fs::write(d.join("a.md"), "# Título\n\nHola\n").unwrap();
+    // --eol y --to-encoding sobre un PDF no deben tocar sus bytes.
+    let st = onwc()
+        .args([
+            "convert",
+            "-q",
+            "--to",
+            "pdf",
+            "--eol",
+            "crlf",
+            "--to-encoding",
+            "utf-16le",
+        ])
+        .arg(d.join("a.md"))
+        .output()
+        .unwrap();
+    assert!(
+        !st.status.success(),
+        "debe rechazar opciones de texto para un destino binario"
+    );
+    let st = onwc()
+        .args(["convert", "-q", "--to", "pdf"])
+        .arg(d.join("a.md"))
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let pdf = fs::read(d.join("a.pdf")).unwrap();
+    assert!(pdf.starts_with(b"%PDF-") && pdf.windows(5).any(|w| w == b"%%EOF"));
+    // Y el PDF de entrada se lee de vuelta.
+    let txt = onwc()
+        .args(["convert", "-q", "--to", "txt", "-o", "-"])
+        .arg(d.join("a.pdf"))
+        .output()
+        .unwrap();
+    assert!(txt.status.success());
+    let t = String::from_utf8_lossy(&txt.stdout);
+    assert!(t.contains("Título") && t.contains("Hola"), "{t}");
+}
+
+#[test]
+fn subtitulos_srt_a_vtt_con_codificacion() {
+    let d = tmpdir("subs");
+    // SRT en Windows-1252 con ñ.
+    let srt = b"1\r\n00:00:01,000 --> 00:00:02,000\r\nA\xf1o nuevo\r\n\r\n".to_vec();
+    fs::write(d.join("s.srt"), srt).unwrap();
+    let st = onwc()
+        .args([
+            "convert",
+            "-q",
+            "--to",
+            "vtt",
+            "--from-encoding",
+            "windows-1252",
+        ])
+        .arg(d.join("s.srt"))
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let v = fs::read_to_string(d.join("s.vtt")).unwrap();
+    assert!(v.starts_with("WEBVTT\n") && v.contains("Año nuevo"), "{v}");
+}
