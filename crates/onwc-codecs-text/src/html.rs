@@ -3,7 +3,7 @@
 use onwc_core::{Converter, Format, Loss, Options, Result};
 use std::io::{BufRead, Write};
 
-pub(crate) enum Tok {
+pub enum Tok {
     Open {
         name: String,
         attrs: Vec<(String, String)>,
@@ -17,7 +17,7 @@ const VOID: &[&str] = &[
 ];
 const RAW: &[&str] = &["script", "style"];
 
-pub(crate) fn tokenize(src: &str) -> Vec<Tok> {
+pub fn tokenize(src: &str) -> Vec<Tok> {
     let b = src.as_bytes();
     let mut toks = Vec::new();
     let (mut i, mut text_start) = (0, 0);

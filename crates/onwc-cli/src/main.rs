@@ -69,6 +69,7 @@ enum Cmd {
 fn registry() -> Registry {
     let mut r = Registry::new();
     onwc_codecs_text::register_all(&mut r);
+    onwc_codecs_office::register_all(&mut r);
     r
 }
 

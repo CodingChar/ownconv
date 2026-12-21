@@ -1,6 +1,14 @@
 //! Conversiones de texto: tablas (CSV, TSV, JSON), Markdown, HTML y TXT.
 mod html;
-mod markup;
+
+/// Analizador de HTML reutilizable por otros códecs.
+pub mod htmltok {
+    pub use crate::html::{tokenize, Tok};
+}
+
+/// Opciones de Markdown compartidas con otros códecs.
+pub use markup::parser_options as markdown_options;
+pub mod markup;
 mod table;
 
 use onwc_core::{Format, Registry};

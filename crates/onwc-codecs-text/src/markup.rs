@@ -140,7 +140,7 @@ impl Converter for MarkdownToTxt {
     }
 }
 
-pub(crate) fn parser_options() -> MdOptions {
+pub fn parser_options() -> MdOptions {
     MdOptions::ENABLE_TABLES
         | MdOptions::ENABLE_STRIKETHROUGH
         | MdOptions::ENABLE_TASKLISTS

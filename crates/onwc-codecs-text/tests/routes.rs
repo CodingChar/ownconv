@@ -32,6 +32,9 @@ fn todas_las_rutas_posibles_funcionan() {
     let r = reg();
     for &a in onwc_core::Format::ALL {
         for &b in onwc_core::Format::ALL {
+            if !a.is_text() || !b.is_text() {
+                continue; // los binarios se prueban en su propio crate
+            }
             if let Ok(route) = r.route(a, b) {
                 let sample: &[u8] = match a {
                     Json => r#"[{"a":"1","b":"ñ"}]"#.as_bytes(),

@@ -11,6 +11,12 @@ pub enum Format {
     Csv,
     Tsv,
     Json,
+    Rtf,
+    Docx,
+    Odt,
+    Xlsx,
+    Xls,
+    Ods,
 }
 
 impl Format {
@@ -21,6 +27,12 @@ impl Format {
         Format::Csv,
         Format::Tsv,
         Format::Json,
+        Format::Rtf,
+        Format::Docx,
+        Format::Odt,
+        Format::Xlsx,
+        Format::Xls,
+        Format::Ods,
     ];
 
     pub fn name(self) -> &'static str {
@@ -31,6 +43,12 @@ impl Format {
             Self::Csv => "CSV",
             Self::Tsv => "TSV",
             Self::Json => "JSON",
+            Self::Rtf => "RTF",
+            Self::Docx => "DOCX",
+            Self::Odt => "ODT",
+            Self::Xlsx => "XLSX",
+            Self::Xls => "XLS",
+            Self::Ods => "ODS",
         }
     }
 
@@ -43,12 +61,21 @@ impl Format {
             Self::Csv => &["csv"],
             Self::Tsv => &["tsv", "tab"],
             Self::Json => &["json"],
+            Self::Rtf => &["rtf"],
+            Self::Docx => &["docx"],
+            Self::Odt => &["odt"],
+            Self::Xlsx => &["xlsx", "xlsm"],
+            Self::Xls => &["xls"],
+            Self::Ods => &["ods"],
         }
     }
 
     /// `true` si el contenido es texto y admite opciones de codificación.
     pub fn is_text(self) -> bool {
-        true
+        !matches!(
+            self,
+            Self::Docx | Self::Odt | Self::Xlsx | Self::Xls | Self::Ods
+        )
     }
 
     pub fn from_extension(ext: &str) -> Option<Format> {
