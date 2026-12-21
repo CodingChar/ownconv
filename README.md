@@ -1,6 +1,6 @@
 # OwnConv (`onwc`)
 
-Conversor local de documentos, audio, video y texto, escrito en Rust seguro
+Conversor local de documentos, hojas de cálculo, presentaciones, PDF, audio, imágenes, subtítulos y texto, escrito en Rust seguro
 (`unsafe_code = "forbid"` en todo el código propio). Sin red ni servicios externos.
 
 Copyright (C) 2026 CodingChar. Licencia GPL-3.0-or-later (ver `LICENSE`).
@@ -25,10 +25,8 @@ Conversiones disponibles (todas locales, en Rust puro):
   (maquetación propia, fuentes estándar, A4, numeración de página, enlaces).
 - PDF de entrada (con texto): a TXT, Markdown, HTML, RTF, DOCX, ODT, y tablas a CSV/TSV/XLSX/ODS
   reconstruidas por posición del texto. Un PDF escaneado se rechaza con un mensaje claro: no hay OCR.
-
 - Subtítulos: SRT, WebVTT y ASS/SSA entre sí y a TXT (se conservan negrita, cursiva y subrayado;
   se pierden posiciones, colores y efectos).
-
 - Imágenes: PNG, JPEG, GIF, BMP, TIFF y WebP entre sí y hacia PDF (una imagen por página; los JPEG van
   sin recomprimir). JPEG y GIF avisan de sus pérdidas; WebP se escribe sin pérdida.
 - Video: MP4, MOV, MKV y WebM → audio (WAV, FLAC, AIFF): se extrae la primera pista de audio.
@@ -41,9 +39,13 @@ Conversiones disponibles (todas locales, en Rust puro):
 Rendimiento medido (CSV de 1 millón de filas): CSV→XLSX 5,3 s con 35 MB de memoria; CSV→ODS 5,3 s con 28 MB;
 CSV→TSV de 79 MB en 0,3 s con 7 MB. Leer XLSX grande sí carga la hoja en memoria (≈ 470 MB por millón de filas).
 
-Fuera de alcance por ahora (sin implementación en Rust puro):  OCR,
-imágenes, video, y escribir MP3/AAC/OGG/Opus/WMA (no hay codificadores en Rust puro de calidad suficiente;
-Opus y WMA tampoco se pueden leer). Quedan en la hoja de ruta; las conversiones sin ruta se informan como tal.
+## Lo que no hace (todavía)
+
+- OCR de PDF escaneados: se rechazan con un mensaje claro. PDF → imagen tampoco, porque exige rasterizar páginas.
+- Escribir MP3, AAC, OGG, Opus o WMA (no hay codificadores en Rust puro de calidad suficiente); Opus y WMA
+  tampoco se pueden leer.
+- Video: solo se extrae el audio. No se recodifica ni se cambia de contenedor.
+- Las rutas que no existen se informan como tal (`onwc routes ORIGEN DESTINO`).
 
 ## Uso
 
