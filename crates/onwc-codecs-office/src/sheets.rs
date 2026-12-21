@@ -169,6 +169,52 @@ fn sheet_name(raw: &str, used: &[String]) -> String {
     cand
 }
 
+fn xlsx_row(ws: &mut rust_xlsxwriter::Worksheet, r: u32, row: &[Cell]) -> Result<()> {
+    for (c, cell) in row.iter().enumerate() {
+        let c = c as u16;
+        match cell {
+            Cell::Empty => {}
+            Cell::Text(s) => {
+                // XLSX limita las celdas a 32 767 caracteres.
+                if s.chars().count() > 32_767 {
+                    return Err(Error::Invalid(
+                        "una celda excede los 32 767 caracteres que admite XLSX".into(),
+                    ));
+                }
+                ws.write_string(r, c, crate::model::xml_clean(s))
+                    .map_err(bad)?;
+            }
+            Cell::Number(n) => {
+                ws.write_number(r, c, *n).map_err(bad)?;
+            }
+            Cell::Bool(b) => {
+                ws.write_boolean(r, c, *b).map_err(bad)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Una sola hoja desde un iterador de filas, en modo de memoria constante de `rust_xlsxwriter`
+/// (las filas se vuelcan a un temporal al escribirlas).
+pub fn write_xlsx_stream<I>(name: &str, rows: I) -> Result<Vec<u8>>
+where
+    I: Iterator<Item = Result<Vec<Cell>>>,
+{
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet_with_constant_memory().map_err(bad)?;
+    ws.set_name(name).map_err(bad)?;
+    let too_big = || Error::Invalid(format!("la hoja «{name}» excede el tamaño máximo de XLSX"));
+    for (r, row) in rows.enumerate() {
+        let row = row?;
+        if r >= 1_048_576 || row.len() > 16_384 {
+            return Err(too_big());
+        }
+        xlsx_row(ws, r as u32, &row)?;
+    }
+    wb.save_to_buffer().map_err(bad)
+}
+
 pub fn write_xlsx(sheets: &[Sheet]) -> Result<Vec<u8>> {
     use rust_xlsxwriter::Workbook;
     let mut wb = Workbook::new();
@@ -194,32 +240,81 @@ pub fn write_xlsx(sheets: &[Sheet]) -> Result<Vec<u8>> {
             )));
         }
         for (r, row) in sh.rows.iter().enumerate() {
-            for (c, cell) in row.iter().enumerate() {
-                let (r, c) = (r as u32, c as u16);
-                match cell {
-                    Cell::Empty => continue,
-                    Cell::Text(s) => {
-                        // XLSX limita las celdas a 32 767 caracteres.
-                        if s.chars().count() > 32_767 {
-                            return Err(Error::Invalid(
-                                "una celda excede los 32 767 caracteres que admite XLSX".into(),
-                            ));
-                        }
-                        ws.write_string(r, c, crate::model::xml_clean(s))
-                            .map_err(bad)?
-                    }
-                    Cell::Number(n) => ws.write_number(r, c, *n).map_err(bad)?,
-                    Cell::Bool(b) => ws.write_boolean(r, c, *b).map_err(bad)?,
-                };
-            }
+            xlsx_row(ws, r as u32, row)?;
         }
     }
     wb.save_to_buffer().map_err(bad)
 }
 
+const ODS_HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" office:version=\"1.3\"><office:body><office:spreadsheet>";
+const ODS_TAIL: &str = "</office:spreadsheet></office:body></office:document-content>";
+
+fn ods_cell(cell: &Cell, w: &mut dyn Write, buf: &mut String) -> Result<()> {
+    buf.clear();
+    match cell {
+        Cell::Empty => buf.push_str("<table:table-cell/>"),
+        Cell::Text(s) => {
+            buf.push_str("<table:table-cell office:value-type=\"string\"><text:p>");
+            odt_write::text(s, buf);
+            buf.push_str("</text:p></table:table-cell>");
+        }
+        Cell::Number(n) => {
+            let v = fmt_num(*n);
+            buf.push_str(&format!("<table:table-cell office:value-type=\"float\" office:value=\"{v}\"><text:p>{v}</text:p></table:table-cell>"));
+        }
+        Cell::Bool(b) => buf.push_str(&format!(
+            "<table:table-cell office:value-type=\"boolean\" office:boolean-value=\"{0}\"><text:p>{1}</text:p></table:table-cell>",
+            b,
+            if *b { "TRUE" } else { "FALSE" }
+        )),
+    }
+    w.write_all(buf.as_bytes())?;
+    Ok(())
+}
+
+/// Escribe una hoja ODS fila a fila, sin guardarla entera en memoria.
+fn ods_sheet<I>(w: &mut dyn Write, name: &str, cols: Option<usize>, rows: I) -> Result<()>
+where
+    I: Iterator<Item = Result<Vec<Cell>>>,
+{
+    write!(w, "<table:table table:name=\"{}\">", odt_write::esc(name))?;
+    if let Some(c) = cols {
+        write!(
+            w,
+            "<table:table-column table:number-columns-repeated=\"{}\"/>",
+            c.max(1)
+        )?;
+    }
+    let mut buf = String::new();
+    for row in rows {
+        w.write_all(b"<table:table-row>")?;
+        for cell in row? {
+            ods_cell(&cell, w, &mut buf)?;
+        }
+        w.write_all(b"</table:table-row>")?;
+    }
+    w.write_all(b"</table:table>")?;
+    Ok(())
+}
+
+fn ods_package(content: impl FnOnce(&mut dyn Write) -> Result<()>) -> Result<Vec<u8>> {
+    let manifest = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\"><manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.3\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/></manifest:manifest>";
+    let mut z = zipio::Builder::new();
+    z.add_stored(
+        "mimetype",
+        b"application/vnd.oasis.opendocument.spreadsheet",
+    )?;
+    z.add("META-INF/manifest.xml", manifest.as_bytes())?;
+    z.add_streaming("content.xml", |w| {
+        w.write_all(ODS_HEAD.as_bytes())?;
+        content(w)?;
+        w.write_all(ODS_TAIL.as_bytes())?;
+        Ok(())
+    })?;
+    z.finish()
+}
+
 pub fn write_ods(sheets: &[Sheet]) -> Result<Vec<u8>> {
-    let mut body = String::new();
-    let mut used: Vec<String> = Vec::new();
     let empty = [Sheet {
         name: "Hoja1".into(),
         rows: vec![],
@@ -229,54 +324,16 @@ pub fn write_ods(sheets: &[Sheet]) -> Result<Vec<u8>> {
     } else {
         sheets
     };
-    for sh in sheets {
-        let name = sheet_name(&sh.name, &used);
-        used.push(name.clone());
-        body.push_str(&format!(
-            "<table:table table:name=\"{}\">",
-            odt_write::esc(&name)
-        ));
-        let cols = sh.rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
-        body.push_str(&format!(
-            "<table:table-column table:number-columns-repeated=\"{cols}\"/>"
-        ));
-        for row in &sh.rows {
-            body.push_str("<table:table-row>");
-            for cell in row {
-                match cell {
-                    Cell::Empty => body.push_str("<table:table-cell/>"),
-                    Cell::Text(s) => {
-                        body.push_str("<table:table-cell office:value-type=\"string\"><text:p>");
-                        odt_write::text(s, &mut body);
-                        body.push_str("</text:p></table:table-cell>");
-                    }
-                    Cell::Number(n) => body.push_str(&format!(
-                        "<table:table-cell office:value-type=\"float\" office:value=\"{0}\"><text:p>{0}</text:p></table:table-cell>",
-                        fmt_num(*n)
-                    )),
-                    Cell::Bool(b) => body.push_str(&format!(
-                        "<table:table-cell office:value-type=\"boolean\" office:boolean-value=\"{0}\"><text:p>{1}</text:p></table:table-cell>",
-                        b,
-                        if *b { "TRUE" } else { "FALSE" }
-                    )),
-                }
-            }
-            body.push_str("</table:table-row>");
+    ods_package(|w| {
+        let mut used: Vec<String> = Vec::new();
+        for sh in sheets {
+            let name = sheet_name(&sh.name, &used);
+            used.push(name.clone());
+            let cols = sh.rows.iter().map(Vec::len).max().unwrap_or(1);
+            ods_sheet(w, &name, Some(cols), sh.rows.iter().map(|r| Ok(r.clone())))?;
         }
-        body.push_str("</table:table>");
-    }
-    let content = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" office:version=\"1.3\"><office:body><office:spreadsheet>{body}</office:spreadsheet></office:body></office:document-content>"
-    );
-    let manifest = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\"><manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.3\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/></manifest:manifest>";
-    let mut z = zipio::Builder::new();
-    z.add_stored(
-        "mimetype",
-        b"application/vnd.oasis.opendocument.spreadsheet",
-    )?;
-    z.add("META-INF/manifest.xml", manifest.as_bytes())?;
-    z.add("content.xml", content.as_bytes())?;
-    z.finish()
+        Ok(())
+    })
 }
 
 // -------------------------------------------------------------- conversores
@@ -359,19 +416,15 @@ impl Converter for TableToSheet {
             .has_headers(false)
             .flexible(true)
             .from_reader(input);
-        let mut rows = Vec::new();
-        for rec in rdr.records() {
+        let rows = rdr.records().map(|rec| {
             let rec = rec.map_err(|e| Error::Invalid(format!("tabla no válida: {e}")))?;
-            rows.push(rec.iter().map(infer).collect());
-        }
-        let sheets = [Sheet {
-            name: "Hoja1".into(),
-            rows,
-        }];
+            Ok(rec.iter().map(infer).collect::<Vec<Cell>>())
+        });
+        // Las filas pasan una a una al escritor: la memoria no crece con el tamaño de la tabla.
         let bytes = if self.to == Format::Xlsx {
-            write_xlsx(&sheets)?
+            write_xlsx_stream("Hoja1", rows)?
         } else {
-            write_ods(&sheets)?
+            ods_package(|w| ods_sheet(w, "Hoja1", None, rows))?
         };
         out.write_all(&bytes)?;
         Ok(())

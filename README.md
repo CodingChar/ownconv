@@ -36,6 +36,9 @@ Conversiones disponibles (todas locales, en Rust puro):
   lee entera en memoria (tope de 1 GiB). Medido con 10 min de estéreo 44,1 kHz: WAV→FLAC 6,6 s y 121 MB;
   MP3→FLAC 7,5 s y 27 MB; WAV→AIFF 0,7 s.
 
+Rendimiento medido (CSV de 1 millón de filas): CSV→XLSX 5,3 s con 35 MB de memoria; CSV→ODS 5,3 s con 28 MB;
+CSV→TSV de 79 MB en 0,3 s con 7 MB. Leer XLSX grande sí carga la hoja en memoria (≈ 470 MB por millón de filas).
+
 Fuera de alcance por ahora (sin implementación en Rust puro): escribir presentaciones, OCR,
 imágenes, video, y escribir MP3/AAC/OGG/Opus/WMA (no hay codificadores en Rust puro de calidad suficiente;
 Opus y WMA tampoco se pueden leer). Quedan en la hoja de ruta; las conversiones sin ruta se informan como tal.

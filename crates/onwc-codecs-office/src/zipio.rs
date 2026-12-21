@@ -58,6 +58,24 @@ impl Builder {
         Ok(())
     }
 
+    /// Escribe una entrada comprimida por trozos, sin tenerla entera en memoria.
+    pub fn add_streaming(
+        &mut self,
+        name: &str,
+        f: impl FnOnce(&mut dyn Write) -> Result<()>,
+    ) -> Result<()> {
+        self.z
+            .start_file(
+                name,
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+            )
+            .map_err(|e| bad(name, e))?;
+        let mut w = std::io::BufWriter::with_capacity(64 * 1024, &mut self.z);
+        f(&mut w)?;
+        w.flush()?;
+        Ok(())
+    }
+
     pub fn finish(self) -> Result<Vec<u8>> {
         Ok(self.z.finish().map_err(|e| bad("zip", e))?.into_inner())
     }
