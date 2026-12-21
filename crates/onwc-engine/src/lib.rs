@@ -30,6 +30,57 @@ pub fn targets(reg: &Registry, from: Format) -> Vec<Format> {
         .collect()
 }
 
+/// Detecta el formato por el contenido: firmas de bytes y estructura interna de los contenedores.
+/// Devuelve `None` si no reconoce una firma (los formatos de texto se deciden por extensión).
+pub fn sniff(path: &Path) -> Option<Format> {
+    use std::io::Read;
+    let mut f = File::open(path).ok()?;
+    let mut head = [0u8; 16];
+    let n = f.read(&mut head).ok()?;
+    let h = &head[..n];
+    let by_ext = Format::from_path(path);
+    let found = match h {
+        [b'%', b'P', b'D', b'F', ..] => Some(Format::Pdf),
+        [b'P', b'K', 3, 4, ..] | [b'P', b'K', 5, 6, ..] => onwc_codecs_office::sniff::zip_format(&f),
+        [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, ..] => onwc_codecs_office::sniff::ole_format(&f),
+        [b'{', b'\\', b'r', b't', b'f', ..] => Some(Format::Rtf),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'A', b'V', b'E', ..] => Some(Format::Wav),
+        [b'F', b'O', b'R', b'M', _, _, _, _, b'A', b'I', b'F', ..] => Some(Format::Aiff),
+        [b'f', b'L', b'a', b'C', ..] => Some(Format::Flac),
+        [b'O', b'g', b'g', b'S', ..] => Some(Format::Ogg),
+        [_, _, _, _, b'f', b't', b'y', b'p', brand @ ..] => match brand.get(..4) {
+            Some(b"qt  ") => Some(Format::Mov),
+            Some(b"M4A " | b"M4B ") => Some(Format::Aac),
+            _ => Some(Format::Mp4),
+        },
+        [0x1A, 0x45, 0xDF, 0xA3, ..] => {
+            // EBML: Matroska o WebM según el tipo de documento declarado al principio.
+            let mut buf = vec![0u8; 64];
+            let _ = std::io::Seek::rewind(&mut f);
+            let n = f.read(&mut buf).unwrap_or(0);
+            if buf[..n].windows(4).any(|w| w == b"webm") {
+                Some(Format::Webm)
+            } else {
+                Some(Format::Mkv)
+            }
+        }
+        [b'I', b'D', b'3', ..] | [0xFF, 0xFB | 0xF3 | 0xF2, ..] => Some(Format::Mp3),
+        [0xFF, 0xF1 | 0xF9, ..] => Some(Format::Aac),
+        _ => None,
+    };
+    // Un resultado ambiguo (p. ej. M4A frente a MP4 con audio) se resuelve a favor de la extensión.
+    match (found, by_ext) {
+        (Some(Format::Mp4), Some(e @ (Format::Aac | Format::Mov | Format::Mkv))) => Some(e),
+        (Some(Format::Aac), Some(e @ Format::Mp4)) => Some(e),
+        (f, _) => f,
+    }
+}
+
+/// Formato de un archivo: por contenido si se reconoce, si no por extensión.
+pub fn detect(path: &Path) -> Option<Format> {
+    sniff(path).or_else(|| Format::from_path(path))
+}
+
 /// Archivo de salida por defecto: junto al original, con la extensión del destino.
 /// Si coincidiera con la entrada (mismo formato), se añade «-convertido».
 pub fn default_output(input: &Path, to: Format) -> PathBuf {
@@ -115,7 +166,7 @@ pub struct Outcome {
 pub fn convert_file(reg: &Registry, req: &Request) -> Result<Outcome> {
     let from = req
         .from
-        .or_else(|| Format::from_path(&req.input))
+        .or_else(|| detect(&req.input))
         .ok_or_else(|| {
             Error::Invalid(format!(
                 "{}: formato de origen desconocido",

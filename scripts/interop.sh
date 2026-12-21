@@ -73,6 +73,14 @@ if command -v ffmpeg >/dev/null; then
   done
   "$ONWC" convert -q "$T/s.mp3" --to wav -o "$T/mp3.wav"
   "$ONWC" convert -q "$T/s.m4a" --to flac -o "$T/m4a.flac"
+  ffmpeg -v error -y -f lavfi -i "testsrc=duration=1:size=64x48:rate=5" -i "$T/s.wav" -c:v mpeg4 -c:a aac -shortest "$T/v.mp4"
+  ffmpeg -v error -y -i "$T/v.mp4" -c:v mpeg4 -c:a libmp3lame "$T/v.mkv"
+  for src in v.mp4 v.mkv s.mp3 s.m4a; do
+    cp "$T/$src" "$T/sinext_${src%.*}_${src#*.}"      # sin extensión: se detecta por firma
+    "$ONWC" convert -q "$T/sinext_${src%.*}_${src#*.}" --from "${src#*.}" --to wav -o "$T/sig_$src.wav" 2>/dev/null
+    "$ONWC" convert -q --force "$T/sinext_${src%.*}_${src#*.}" --to wav -o "$T/sig2_$src.wav" \
+      && echo "ok   detecta $src por firma" || { echo "FALLA detección por firma de $src"; fail=1; }
+  done
   for f in mp3.wav m4a.flac; do
     d=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$T/$f")
     case "$d" in 2.0*) echo "ok  duración de $f = $d";; *) echo "FALLA  duración de $f = $d"; fail=1;; esac

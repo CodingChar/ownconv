@@ -115,7 +115,7 @@ fn convert_one(job: &Job, input: &str) -> Result<(), Error> {
             if stdin {
                 None
             } else {
-                Format::from_path(in_path)
+                onwc_engine::detect(in_path)
             }
         })
         .ok_or_else(|| {

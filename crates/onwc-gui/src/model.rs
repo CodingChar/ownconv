@@ -73,7 +73,7 @@ impl Model {
     pub fn add(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         for p in paths {
             if p.is_file() && !self.items.iter().any(|i| i.path == p) {
-                let format = Format::from_path(&p);
+                let format = onwc_engine::detect(&p);
                 self.items.push(Item {
                     path: p,
                     format,

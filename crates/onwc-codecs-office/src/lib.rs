@@ -10,6 +10,7 @@ pub mod read_text;
 pub mod render;
 pub mod rtf;
 pub mod sheets;
+pub mod sniff;
 pub mod slides;
 pub use sheets::table_to_xlsx;
 pub(crate) mod xml;
