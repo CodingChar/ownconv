@@ -6,7 +6,10 @@ pub enum Error {
     Io(io::Error),
     Text(TextError),
     UnknownFormat(String),
-    NoRoute { from: Format, to: Format },
+    NoRoute {
+        from: Format,
+        to: Format,
+    },
     /// Entrada que no cumple el formato esperado, con explicación para el usuario.
     Invalid(String),
 }

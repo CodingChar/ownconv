@@ -13,6 +13,11 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { from_encoding: "utf-8".into(), to_encoding: "utf-8".into(), eol: None, sheet: None }
+        Self {
+            from_encoding: "utf-8".into(),
+            to_encoding: "utf-8".into(),
+            eol: None,
+            sheet: None,
+        }
     }
 }

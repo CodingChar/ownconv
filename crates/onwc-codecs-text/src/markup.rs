@@ -24,7 +24,11 @@ impl Converter for TxtToMarkdown {
             if let Some(p) = prev.take() {
                 let hard = n > 0 && !p.trim().is_empty() && !cur.trim().is_empty();
                 out.write_all(p.as_bytes())?;
-                out.write_all(if hard && !p.ends_with("  ") { b"  \n" } else { b"\n" })?;
+                out.write_all(if hard && !p.ends_with("  ") {
+                    b"  \n"
+                } else {
+                    b"\n"
+                })?;
             }
             if n == 0 {
                 return Ok(());
@@ -72,7 +76,11 @@ impl Converter for MarkdownToTxt {
         let mut lists: Vec<Option<u64>> = Vec::new();
         for ev in Parser::new_ext(&src, parser_options()) {
             let sep = |o: &mut String, lists: &Vec<Option<u64>>| {
-                if lists.is_empty() { ensure_blank(o) } else { ensure_newline(o) }
+                if lists.is_empty() {
+                    ensure_blank(o)
+                } else {
+                    ensure_newline(o)
+                }
             };
             match ev {
                 Event::Text(t) | Event::Code(t) => o.push_str(&t),
@@ -148,8 +156,14 @@ fn page(title: &str, body: &str) -> String {
 }
 
 fn unsafe_url(url: &str) -> bool {
-    let u: String = url.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
-    ["javascript:", "vbscript:", "data:"].iter().any(|p| u.starts_with(p))
+    let u: String = url
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_lowercase();
+    ["javascript:", "vbscript:", "data:"]
+        .iter()
+        .any(|p| u.starts_with(p))
 }
 
 /// Markdown → HTML. El HTML en bruto se muestra como texto y los enlaces
@@ -170,13 +184,41 @@ impl Converter for MarkdownToHtml {
         let events: Vec<Event> = Parser::new_ext(&src, parser_options())
             .map(|ev| match ev {
                 Event::Html(h) | Event::InlineHtml(h) => Event::Text(h),
-                Event::Start(Tag::Link { link_type, dest_url, title, id }) => {
-                    let dest_url = if unsafe_url(&dest_url) { CowStr::from("") } else { dest_url };
-                    Event::Start(Tag::Link { link_type, dest_url, title, id })
+                Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }) => {
+                    let dest_url = if unsafe_url(&dest_url) {
+                        CowStr::from("")
+                    } else {
+                        dest_url
+                    };
+                    Event::Start(Tag::Link {
+                        link_type,
+                        dest_url,
+                        title,
+                        id,
+                    })
                 }
-                Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
-                    let dest_url = if unsafe_url(&dest_url) { CowStr::from("") } else { dest_url };
-                    Event::Start(Tag::Image { link_type, dest_url, title, id })
+                Event::Start(Tag::Image {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }) => {
+                    let dest_url = if unsafe_url(&dest_url) {
+                        CowStr::from("")
+                    } else {
+                        dest_url
+                    };
+                    Event::Start(Tag::Image {
+                        link_type,
+                        dest_url,
+                        title,
+                        id,
+                    })
                 }
                 other => other,
             })
@@ -189,9 +231,81 @@ impl Converter for MarkdownToHtml {
             .collect();
         let mut body = String::new();
         html::push_html(&mut body, events.into_iter());
-        let title = if title.is_empty() { "Documento" } else { title.as_str() };
+        let title = if title.is_empty() {
+            "Documento"
+        } else {
+            title.as_str()
+        };
         out.write_all(page(title, &body).as_bytes())?;
         Ok(())
+    }
+}
+
+/// Primera tabla de un Markdown → CSV o TSV.
+pub struct MarkdownTableToTable {
+    to: Format,
+}
+
+impl MarkdownTableToTable {
+    pub fn new(to: Format) -> Self {
+        Self { to }
+    }
+}
+
+impl Converter for MarkdownTableToTable {
+    fn input_format(&self) -> Format {
+        Format::Markdown
+    }
+    fn output_format(&self) -> Format {
+        self.to
+    }
+    fn chainable(&self) -> bool {
+        false
+    }
+    fn loss(&self) -> Loss {
+        Loss::Possible("solo se extrae la primera tabla; se pierde el resto del documento")
+    }
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
+        let src = read_all(input)?;
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        let (mut in_table, mut done) = (false, false);
+        for ev in Parser::new_ext(&src, parser_options()) {
+            if done {
+                break;
+            }
+            match ev {
+                Event::Start(Tag::Table(_)) => in_table = true,
+                Event::End(TagEnd::Table) => done = in_table,
+                Event::Start(Tag::TableHead | Tag::TableRow) if in_table => rows.push(Vec::new()),
+                Event::Start(Tag::TableCell) if in_table => {
+                    if let Some(r) = rows.last_mut() {
+                        r.push(String::new());
+                    }
+                }
+                Event::Text(t) | Event::Code(t) if in_table => {
+                    if let Some(c) = rows.last_mut().and_then(|r| r.last_mut()) {
+                        c.push_str(&t);
+                    }
+                }
+                Event::InlineHtml(h) | Event::Html(h)
+                    if in_table
+                        && h.trim_start_matches('<')
+                            .to_ascii_lowercase()
+                            .starts_with("br") =>
+                {
+                    if let Some(c) = rows.last_mut().and_then(|r| r.last_mut()) {
+                        c.push('\n');
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !done {
+            return Err(onwc_core::Error::Invalid(
+                "el Markdown no contiene ninguna tabla".into(),
+            ));
+        }
+        crate::table::write_rows(self.to, &rows, out)
     }
 }
 
@@ -214,7 +328,10 @@ impl Converter for TxtToHtml {
             if para.is_empty() {
                 return;
             }
-            let lines: Vec<_> = para.iter().map(|l| html_escape::encode_text(l.trim_end())).collect();
+            let lines: Vec<_> = para
+                .iter()
+                .map(|l| html_escape::encode_text(l.trim_end()))
+                .collect();
             body.push_str(&format!("<p>{}</p>\n", lines.join("<br>\n")));
             para.clear();
         };
@@ -268,6 +385,14 @@ mod tests {
         assert!(!h.contains("<script>"));
         assert!(h.contains("&lt;script&gt;"));
         assert!(!h.contains("javascript:"));
+    }
+
+    #[test]
+    fn tabla_markdown_a_csv_ida_y_vuelta() {
+        use crate::table::TableToMarkdown;
+        let csv = "a,b\nx|y,\"l1\nl2\"\n1,\n";
+        let md = run_str(&TableToMarkdown::new(Format::Csv), csv);
+        assert_eq!(run_str(&MarkdownTableToTable::new(Format::Csv), &md), csv);
     }
 
     #[test]

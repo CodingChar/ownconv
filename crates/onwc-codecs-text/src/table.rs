@@ -28,7 +28,10 @@ fn reader(f: Format, input: &mut dyn BufRead) -> csv::Reader<&mut dyn BufRead> {
 }
 
 fn writer(f: Format, out: &mut dyn Write) -> csv::Writer<&mut dyn Write> {
-    csv::WriterBuilder::new().delimiter(delimiter(f)).flexible(true).from_writer(out)
+    csv::WriterBuilder::new()
+        .delimiter(delimiter(f))
+        .flexible(true)
+        .from_writer(out)
 }
 
 /// CSV ↔ TSV, en flujo y sin cargar la tabla en memoria.
@@ -50,7 +53,12 @@ impl Converter for Retabulate {
     fn output_format(&self) -> Format {
         self.to
     }
-    fn convert(&self, input: &mut dyn BufRead, output: &mut dyn Write, _opts: &Options) -> Result<()> {
+    fn convert(
+        &self,
+        input: &mut dyn BufRead,
+        output: &mut dyn Write,
+        _opts: &Options,
+    ) -> Result<()> {
         let mut rdr = reader(self.from, input);
         let mut wtr = writer(self.to, output);
         let mut rec = csv::ByteRecord::new();
@@ -99,7 +107,13 @@ impl Converter for TableToJson {
             .map_err(csv_err)?
             .iter()
             .enumerate()
-            .map(|(i, h)| if h.is_empty() { format!("columna{}", i + 1) } else { h.to_string() })
+            .map(|(i, h)| {
+                if h.is_empty() {
+                    format!("columna{}", i + 1)
+                } else {
+                    h.to_string()
+                }
+            })
             .collect();
         for (i, h) in header.iter().enumerate() {
             if header[..i].contains(h) {
@@ -164,7 +178,10 @@ impl Converter for JsonToTable {
         let mut header: Vec<String> = Vec::new();
         for (n, row) in rows.iter().enumerate() {
             let Value::Object(map) = row else {
-                return Err(Error::Invalid(format!("el registro {} no es un objeto", n + 1)));
+                return Err(Error::Invalid(format!(
+                    "el registro {} no es un objeto",
+                    n + 1
+                )));
             };
             for k in map.keys() {
                 if !header.contains(k) {
@@ -178,7 +195,9 @@ impl Converter for JsonToTable {
         }
         wtr.write_record(&header).map_err(csv_err)?;
         for (n, row) in rows.iter().enumerate() {
-            let Value::Object(map) = row else { unreachable!() };
+            let Value::Object(map) = row else {
+                unreachable!()
+            };
             let mut cells = Vec::with_capacity(header.len());
             for h in &header {
                 cells.push(match map.get(h) {
@@ -200,6 +219,15 @@ impl Converter for JsonToTable {
         wtr.flush()?;
         Ok(())
     }
+}
+
+pub(crate) fn write_rows(f: Format, rows: &[Vec<String>], out: &mut dyn Write) -> Result<()> {
+    let mut wtr = writer(f, out);
+    for r in rows {
+        wtr.write_record(r).map_err(csv_err)?;
+    }
+    wtr.flush()?;
+    Ok(())
 }
 
 fn read_rows(f: Format, input: &mut dyn BufRead) -> Result<Vec<Vec<String>>> {
@@ -326,7 +354,10 @@ mod tests {
 
     #[test]
     fn tabla_a_json_conserva_ceros_y_orden() {
-        let j = run_str(&TableToJson::new(Format::Csv), "id,nombre\n007,Ana\n8,\"Luis\"\n");
+        let j = run_str(
+            &TableToJson::new(Format::Csv),
+            "id,nombre\n007,Ana\n8,\"Luis\"\n",
+        );
         let v: serde_json::Value = serde_json::from_str(&j).unwrap();
         assert_eq!(v[0]["id"], "007");
         assert_eq!(v[1]["nombre"], "Luis");
@@ -352,7 +383,11 @@ mod tests {
         assert_eq!(csv, "a,b,c\n1,x,\ntrue,\"y,z\",\n");
         let mut out = Vec::new();
         let e = JsonToTable::new(Format::Csv)
-            .convert(&mut r#"[{"a":[1,2]}]"#.as_bytes(), &mut out, &Options::default())
+            .convert(
+                &mut r#"[{"a":[1,2]}]"#.as_bytes(),
+                &mut out,
+                &Options::default(),
+            )
             .unwrap_err();
         assert!(e.to_string().contains("anidados"));
     }
@@ -362,6 +397,9 @@ mod tests {
         let h = run_str(&TableToHtml::new(Format::Csv), "t\n<b>&\n");
         assert!(h.contains("<th>t</th>") && h.contains("<td>&lt;b&gt;&amp;</td>"));
         let m = run_str(&TableToMarkdown::new(Format::Csv), "a,b\nx|y\n1,2,3\n");
-        assert_eq!(m, "| a | b |  |\n| --- | --- | --- |\n| x\\|y |  |  |\n| 1 | 2 | 3 |\n");
+        assert_eq!(
+            m,
+            "| a | b |  |\n| --- | --- | --- |\n| x\\|y |  |  |\n| 1 | 2 | 3 |\n"
+        );
     }
 }

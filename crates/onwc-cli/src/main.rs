@@ -86,7 +86,10 @@ struct Job<'a> {
 fn out_path(job: &Job, input: &Path, to: Format) -> Result<PathBuf, Error> {
     let name = format!(
         "{}.{}",
-        input.file_stem().and_then(|s| s.to_str()).unwrap_or("salida"),
+        input
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("salida"),
         to.extensions()[0]
     );
     Ok(match job.output {
@@ -101,12 +104,24 @@ fn convert_one(job: &Job, input: &str) -> Result<(), Error> {
     let in_path = Path::new(input);
     let from = job
         .from
-        .or_else(|| if stdin { None } else { Format::from_path(in_path) })
-        .ok_or_else(|| Error::Invalid(format!("{input}: indique el formato de origen con --from")))?;
+        .or_else(|| {
+            if stdin {
+                None
+            } else {
+                Format::from_path(in_path)
+            }
+        })
+        .ok_or_else(|| {
+            Error::Invalid(format!("{input}: indique el formato de origen con --from"))
+        })?;
     let to_stdout = job.output.is_some_and(|o| o == Path::new("-"));
     let to = job
         .to
-        .or_else(|| job.output.filter(|_| !job.many && !to_stdout).and_then(Format::from_path))
+        .or_else(|| {
+            job.output
+                .filter(|_| !job.many && !to_stdout)
+                .and_then(Format::from_path)
+        })
         .ok_or_else(|| Error::Invalid("indique el formato de destino con --to".into()))?;
     let route = job.reg.route(from, to)?;
     if !job.quiet {
@@ -131,10 +146,16 @@ fn convert_one(job: &Job, input: &str) -> Result<(), Error> {
         out_path(job, in_path, to)?
     };
     if !stdin && fs::canonicalize(&dest).ok() == fs::canonicalize(in_path).ok() && dest.exists() {
-        return Err(Error::Invalid(format!("{}: la salida coincide con la entrada", dest.display())));
+        return Err(Error::Invalid(format!(
+            "{}: la salida coincide con la entrada",
+            dest.display()
+        )));
     }
     if dest.exists() && !job.force {
-        return Err(Error::Invalid(format!("{}: ya existe (use --force)", dest.display())));
+        return Err(Error::Invalid(format!(
+            "{}: ya existe (use --force)",
+            dest.display()
+        )));
     }
     if let Some(dir) = dest.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(dir)?;
@@ -142,7 +163,9 @@ fn convert_one(job: &Job, input: &str) -> Result<(), Error> {
     // Escritura atómica: temporal en la misma carpeta y renombrado final.
     let tmp = dest.with_file_name(format!(
         ".{}.onwc-tmp",
-        dest.file_name().and_then(|s| s.to_str()).unwrap_or("salida")
+        dest.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("salida")
     ));
     let result = (|| -> Result<(), Error> {
         let mut out = BufWriter::with_capacity(64 * 1024, File::create(&tmp)?);
@@ -182,12 +205,24 @@ fn run(cli: Cli) -> Result<bool, Error> {
             Ok(true)
         }
         Cmd::Convert {
-            inputs, to, from, output, from_encoding, to_encoding, eol, sheet, force, jobs, quiet,
+            inputs,
+            to,
+            from,
+            output,
+            from_encoding,
+            to_encoding,
+            eol,
+            sheet,
+            force,
+            jobs,
+            quiet,
         } => {
             let reg = registry();
             let many = inputs.len() > 1;
             if many && output.as_deref().is_some_and(|o| o == Path::new("-")) {
-                return Err(Error::Invalid("«-o -» solo admite un archivo de entrada".into()));
+                return Err(Error::Invalid(
+                    "«-o -» solo admite un archivo de entrada".into(),
+                ));
             }
             let job = Job {
                 reg: &reg,
@@ -209,7 +244,9 @@ fn run(cli: Cli) -> Result<bool, Error> {
             };
             let workers = jobs
                 .unwrap_or_else(|| {
-                    std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, 4)
+                    std::thread::available_parallelism()
+                        .map_or(1, |n| n.get().saturating_sub(1))
+                        .clamp(1, 4)
                 })
                 .clamp(1, inputs.len());
             let next = AtomicUsize::new(0);

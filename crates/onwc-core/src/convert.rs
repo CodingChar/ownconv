@@ -16,7 +16,17 @@ pub trait Converter: Send + Sync {
     fn loss(&self) -> Loss {
         Loss::None
     }
-    fn convert(&self, input: &mut dyn BufRead, output: &mut dyn Write, opts: &Options) -> Result<()>;
+    /// `false` si solo tiene sentido como primer paso de una ruta (por ejemplo,
+    /// extraer una tabla de un documento): evita rutas absurdas como TXT → CSV.
+    fn chainable(&self) -> bool {
+        true
+    }
+    fn convert(
+        &self,
+        input: &mut dyn BufRead,
+        output: &mut dyn Write,
+        opts: &Options,
+    ) -> Result<()>;
 }
 
 /// Registro de todas las conversiones disponibles.
@@ -57,7 +67,10 @@ impl Registry {
             let mut changed = false;
             for (i, c) in self.converters.iter().enumerate() {
                 let (a, b) = (c.input_format().index(), c.output_format().index());
-                if dist[a] != u32::MAX && dist[a] + cost(c.as_ref()) < dist[b] {
+                if dist[a] != u32::MAX
+                    && (c.chainable() || a == from.index())
+                    && dist[a] + cost(c.as_ref()) < dist[b]
+                {
                     dist[b] = dist[a] + cost(c.as_ref());
                     prev[b] = Some(i);
                     changed = true;
@@ -111,7 +124,12 @@ impl Route<'_> {
 
     /// Ejecuta la ruta. El primer y último paso van en flujo; los
     /// intermedios se guardan en memoria.
-    pub fn run(&self, input: &mut dyn BufRead, output: &mut dyn Write, opts: &Options) -> Result<()> {
+    pub fn run(
+        &self,
+        input: &mut dyn BufRead,
+        output: &mut dyn Write,
+        opts: &Options,
+    ) -> Result<()> {
         match self.steps.as_slice() {
             [] => {
                 std::io::copy(input, output)?;

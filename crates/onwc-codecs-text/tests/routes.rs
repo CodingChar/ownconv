@@ -39,8 +39,13 @@ fn todas_las_rutas_posibles_funcionan() {
                     _ => "a,b\n1,ñ\n".as_bytes(),
                 };
                 let mut out = Vec::new();
-                pipeline::run(&route, &mut Cursor::new(sample), &mut out, &Options::default())
-                    .unwrap_or_else(|e| panic!("{a} → {b}: {e}"));
+                pipeline::run(
+                    &route,
+                    &mut Cursor::new(sample),
+                    &mut out,
+                    &Options::default(),
+                )
+                .unwrap_or_else(|e| panic!("{a} → {b}: {e}"));
             }
         }
     }
@@ -55,8 +60,14 @@ fn codificacion_y_saltos_con_la_muestra_del_catalogo() {
     };
     let out = run(Txt, Txt, "año\npingüino ¿qué? €\n".as_bytes(), &o);
     assert_eq!(out, b"a\xf1o\r\nping\xfcino \xbfqu\xe9? \x80\r\n");
-    let back = Options { from_encoding: "windows-1252".into(), ..Options::default() };
-    assert_eq!(run(Txt, Txt, &out, &back), "año\r\npingüino ¿qué? €\r\n".as_bytes());
+    let back = Options {
+        from_encoding: "windows-1252".into(),
+        ..Options::default()
+    };
+    assert_eq!(
+        run(Txt, Txt, &out, &back),
+        "año\r\npingüino ¿qué? €\r\n".as_bytes()
+    );
 }
 
 #[test]
@@ -69,8 +80,16 @@ fn bom_utf8_no_contamina_el_encabezado() {
 fn caracteres_no_representables_se_informan() {
     let r = reg();
     let route = r.route(Txt, Txt).unwrap();
-    let o = Options { to_encoding: "iso-8859-1".into(), ..Options::default() };
-    let e = pipeline::run(&route, &mut Cursor::new("precio €".as_bytes()), &mut Vec::new(), &o)
-        .unwrap_err();
+    let o = Options {
+        to_encoding: "iso-8859-1".into(),
+        ..Options::default()
+    };
+    let e = pipeline::run(
+        &route,
+        &mut Cursor::new("precio €".as_bytes()),
+        &mut Vec::new(),
+        &o,
+    )
+    .unwrap_err();
     assert!(e.to_string().contains('€'));
 }

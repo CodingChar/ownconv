@@ -15,6 +15,8 @@ pub fn register_all(r: &mut Registry) {
         r.register(table::JsonToTable::new(f));
         r.register(table::TableToHtml::new(f));
         r.register(table::TableToMarkdown::new(f));
+        r.register(html::HtmlTableToTable::new(f));
+        r.register(markup::MarkdownTableToTable::new(f));
     }
     r.register(markup::TxtToMarkdown);
     r.register(markup::MarkdownToTxt);
@@ -27,6 +29,11 @@ pub fn register_all(r: &mut Registry) {
 #[cfg(test)]
 pub(crate) fn run_str(c: &dyn onwc_core::Converter, input: &str) -> String {
     let mut out = Vec::new();
-    c.convert(&mut std::io::Cursor::new(input.as_bytes()), &mut out, &onwc_core::Options::default()).unwrap();
+    c.convert(
+        &mut std::io::Cursor::new(input.as_bytes()),
+        &mut out,
+        &onwc_core::Options::default(),
+    )
+    .unwrap();
     String::from_utf8(out).unwrap()
 }

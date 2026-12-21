@@ -67,7 +67,13 @@ pub fn decode(bytes: &[u8], label: &str) -> Result<String, TextError> {
     if let Some(limit) = strict_limit(label) {
         return Ok(bytes
             .iter()
-            .map(|&b| if (b as u32) < limit { b as char } else { '\u{FFFD}' })
+            .map(|&b| {
+                if (b as u32) < limit {
+                    b as char
+                } else {
+                    '\u{FFFD}'
+                }
+            })
             .collect());
     }
     let enc = encoding_rs::Encoding::for_label(label.as_bytes())
@@ -117,7 +123,10 @@ mod tests {
 
     #[test]
     fn saltos_de_linea() {
-        assert_eq!(convert_line_endings("a\r\nb\rc\n", LineEnding::Lf), "a\nb\nc\n");
+        assert_eq!(
+            convert_line_endings("a\r\nb\rc\n", LineEnding::Lf),
+            "a\nb\nc\n"
+        );
         assert_eq!(convert_line_endings("a\nb", LineEnding::Crlf), "a\r\nb");
     }
 

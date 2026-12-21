@@ -3,16 +3,21 @@
 use onwc_core::{Converter, Format, Loss, Options, Result};
 use std::io::{BufRead, Write};
 
-enum Tok {
-    Open { name: String, attrs: Vec<(String, String)> },
+pub(crate) enum Tok {
+    Open {
+        name: String,
+        attrs: Vec<(String, String)>,
+    },
     Close(String),
     Text(String),
 }
 
-const VOID: &[&str] = &["br", "hr", "img", "input", "meta", "link", "wbr", "col", "area", "base"];
+const VOID: &[&str] = &[
+    "br", "hr", "img", "input", "meta", "link", "wbr", "col", "area", "base",
+];
 const RAW: &[&str] = &["script", "style"];
 
-fn tokenize(src: &str) -> Vec<Tok> {
+pub(crate) fn tokenize(src: &str) -> Vec<Tok> {
     let b = src.as_bytes();
     let mut toks = Vec::new();
     let (mut i, mut text_start) = (0, 0);
@@ -34,7 +39,8 @@ fn tokenize(src: &str) -> Vec<Tok> {
             flush(&mut toks, text_start, i);
             i = rest.find('>').map_or(b.len(), |e| i + e + 1);
         } else if rest[1..].starts_with(|c: char| c.is_ascii_alphabetic())
-            || rest[1..].starts_with('/') && rest[2..].starts_with(|c: char| c.is_ascii_alphabetic())
+            || rest[1..].starts_with('/')
+                && rest[2..].starts_with(|c: char| c.is_ascii_alphabetic())
         {
             flush(&mut toks, text_start, i);
             let closing = rest.as_bytes()[1] == b'/';
@@ -55,7 +61,10 @@ fn tokenize(src: &str) -> Vec<Tok> {
                     break;
                 }
                 let ks = j;
-                while j < b.len() && !b[j].is_ascii_whitespace() && !matches!(b[j], b'=' | b'>' | b'/') {
+                while j < b.len()
+                    && !b[j].is_ascii_whitespace()
+                    && !matches!(b[j], b'=' | b'>' | b'/')
+                {
                     j += 1;
                 }
                 let key = src[ks..j].to_ascii_lowercase();
@@ -95,7 +104,10 @@ fn tokenize(src: &str) -> Vec<Tok> {
                 toks.push(Tok::Close(name));
             } else {
                 let raw = RAW.contains(&name.as_str());
-                toks.push(Tok::Open { name: name.clone(), attrs });
+                toks.push(Tok::Open {
+                    name: name.clone(),
+                    attrs,
+                });
                 if raw {
                     // Contenido sin analizar hasta el cierre correspondiente.
                     let lower = src[i..].to_ascii_lowercase();
@@ -113,6 +125,78 @@ fn tokenize(src: &str) -> Vec<Tok> {
     }
     flush(&mut toks, text_start, b.len());
     toks
+}
+
+/// Filas de la primera tabla del documento, con el texto visible de cada celda.
+pub(crate) fn first_table(src: &str) -> Option<Vec<Vec<String>>> {
+    let mut depth = 0;
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut cell: Option<String> = None;
+    let mut skip: Option<&str> = None;
+    for tok in tokenize(src) {
+        match tok {
+            Tok::Open { name, .. }
+                if skip.is_none()
+                    && matches!(name.as_str(), "head" | "title" | "script" | "style") =>
+            {
+                skip = Some(match name.as_str() {
+                    "head" => "head",
+                    "title" => "title",
+                    "script" => "script",
+                    _ => "style",
+                });
+            }
+            Tok::Close(name) if skip == Some(name.as_str()) => skip = None,
+            _ if skip.is_some() => {}
+            Tok::Open { name, .. } => match name.as_str() {
+                "table" => depth += 1,
+                "tr" if depth == 1 => rows.push(Vec::new()),
+                "td" | "th" if depth == 1 => cell = Some(String::new()),
+                "br" if depth >= 1 => {
+                    if let Some(c) = cell.as_mut() {
+                        c.push('\n');
+                    }
+                }
+                _ => {}
+            },
+            Tok::Close(name) => match name.as_str() {
+                "table" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(rows);
+                    }
+                }
+                "td" | "th" if depth == 1 => {
+                    if let (Some(c), Some(row)) = (cell.take(), rows.last_mut()) {
+                        row.push(c.trim().to_string());
+                    }
+                }
+                _ => {}
+            },
+            Tok::Text(t) => {
+                if let Some(c) = cell.as_mut() {
+                    let t = html_escape::decode_html_entities(&t);
+                    let mut last_space = c.is_empty() || c.ends_with([' ', '\n']);
+                    for ch in t.chars() {
+                        if ch.is_whitespace() && ch != '\u{a0}' {
+                            if !last_space {
+                                c.push(' ');
+                            }
+                            last_space = true;
+                        } else {
+                            c.push(if ch == '\u{a0}' { ' ' } else { ch });
+                            last_space = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if depth > 0 {
+        Some(rows)
+    } else {
+        None
+    }
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -150,19 +234,61 @@ fn ensure_blank(o: &mut String) {
 }
 
 fn attr<'a>(attrs: &'a [(String, String)], k: &str) -> &'a str {
-    attrs.iter().find(|(n, _)| n == k).map_or("", |(_, v)| v.as_str())
+    attrs
+        .iter()
+        .find(|(n, _)| n == k)
+        .map_or("", |(_, v)| v.as_str())
 }
 
 fn safe_href(h: &str) -> bool {
-    let u: String = h.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
-    !h.is_empty() && !["javascript:", "vbscript:", "data:"].iter().any(|p| u.starts_with(p))
+    let u: String = h
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_lowercase();
+    !h.is_empty()
+        && !["javascript:", "vbscript:", "data:"]
+            .iter()
+            .any(|p| u.starts_with(p))
 }
 
-const PARA: &[&str] = &["p", "pre", "blockquote", "table", "h1", "h2", "h3", "h4", "h5", "h6"];
+const PARA: &[&str] = &[
+    "p",
+    "pre",
+    "blockquote",
+    "table",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+];
 const LINE: &[&str] = &[
-    "div", "section", "article", "header", "footer", "main", "nav", "aside", "li", "tr", "dl",
-    "dt", "dd", "figure", "figcaption", "form", "address", "details", "summary", "thead",
-    "tbody", "tfoot", "body", "html",
+    "div",
+    "section",
+    "article",
+    "header",
+    "footer",
+    "main",
+    "nav",
+    "aside",
+    "li",
+    "tr",
+    "dl",
+    "dt",
+    "dd",
+    "figure",
+    "figcaption",
+    "form",
+    "address",
+    "details",
+    "summary",
+    "thead",
+    "tbody",
+    "tfoot",
+    "body",
+    "html",
 ];
 
 impl Render {
@@ -179,7 +305,9 @@ impl Render {
         let s = s.as_ref();
         if self.pre > 0 {
             let s = if self.skip_next_newline {
-                s.strip_prefix("\r\n").or_else(|| s.strip_prefix('\n')).unwrap_or(s)
+                s.strip_prefix("\r\n")
+                    .or_else(|| s.strip_prefix('\n'))
+                    .unwrap_or(s)
             } else {
                 s
             };
@@ -195,7 +323,10 @@ impl Render {
                     self.out.push(' ');
                 }
             } else {
-                if self.md() && self.code == 0 && matches!(c, '\\' | '*' | '_' | '`' | '[' | ']' | '<') {
+                if self.md()
+                    && self.code == 0
+                    && matches!(c, '\\' | '*' | '_' | '`' | '[' | ']' | '<')
+                {
                     self.out.push('\\');
                 }
                 self.out.push(c);
@@ -238,7 +369,8 @@ impl Render {
             }
             "li" => {
                 ensure_newline(&mut self.out);
-                self.out.push_str(&"  ".repeat(self.lists.len().saturating_sub(1)));
+                self.out
+                    .push_str(&"  ".repeat(self.lists.len().saturating_sub(1)));
                 match self.lists.last_mut() {
                     Some((true, n)) => {
                         self.out.push_str(&format!("{n}. "));
@@ -313,7 +445,13 @@ impl Render {
                     if md && start <= self.out.len() {
                         let quoted: String = self.out[start..]
                             .lines()
-                            .map(|l| if l.is_empty() { ">\n".to_string() } else { format!("> {l}\n") })
+                            .map(|l| {
+                                if l.is_empty() {
+                                    ">\n".to_string()
+                                } else {
+                                    format!("> {l}\n")
+                                }
+                            })
                             .collect();
                         self.out.truncate(start);
                         self.out.push_str(&quoted);
@@ -340,7 +478,8 @@ impl Render {
             }
             "td" | "th" => self.out.push_str(if md { " | " } else { "\t" }),
             "tr" => {
-                while self.out.ends_with(' ') || self.out.ends_with('|') || self.out.ends_with('\t') {
+                while self.out.ends_with(' ') || self.out.ends_with('|') || self.out.ends_with('\t')
+                {
                     self.out.pop();
                 }
                 ensure_newline(&mut self.out);
@@ -466,6 +605,37 @@ impl Converter for HtmlToMarkdown {
     }
 }
 
+/// Primera tabla de un HTML → CSV o TSV.
+pub struct HtmlTableToTable {
+    to: Format,
+}
+
+impl HtmlTableToTable {
+    pub fn new(to: Format) -> Self {
+        Self { to }
+    }
+}
+
+impl Converter for HtmlTableToTable {
+    fn input_format(&self) -> Format {
+        Format::Html
+    }
+    fn output_format(&self) -> Format {
+        self.to
+    }
+    fn chainable(&self) -> bool {
+        false
+    }
+    fn loss(&self) -> Loss {
+        Loss::Possible("solo se extrae la primera tabla; se pierde el resto del documento")
+    }
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
+        let rows = first_table(&read_all(input)?)
+            .ok_or_else(|| onwc_core::Error::Invalid("el HTML no contiene ninguna tabla".into()))?;
+        crate::table::write_rows(self.to, &rows, out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,6 +678,18 @@ mod tests {
     }
 
     #[test]
+    fn primera_tabla() {
+        let t = first_table("<p>x</p><table><tr><th>a</th><th>b&amp;c</th></tr><tr><td>1<br>2</td><td> <i>x</i>  y </td></tr></table><table><tr><td>otra</td></tr></table>").unwrap();
+        assert_eq!(t, vec![vec!["a", "b&c"], vec!["1\n2", "x y"]]);
+        assert!(first_table("<p>nada</p>").is_none());
+        let csv = run_str(
+            &HtmlTableToTable::new(Format::Csv),
+            "<table><tr><td>a,b</td><td>c</td></tr></table>",
+        );
+        assert_eq!(csv, "\"a,b\",c\n");
+    }
+
+    #[test]
     fn enlaces_peligrosos_se_descartan() {
         let md = run_str(&HtmlToMarkdown, r#"<a href="JavaScript:alert(1)">x</a>"#);
         assert_eq!(md, "[x]\n");
@@ -515,7 +697,15 @@ mod tests {
 
     #[test]
     fn html_roto_no_falla() {
-        for s in ["<", "<p", "<a href=\"x", "<!--", "<script>sin cierre", "</p></div>texto", "a < b"] {
+        for s in [
+            "<",
+            "<p",
+            "<a href=\"x",
+            "<!--",
+            "<script>sin cierre",
+            "</p></div>texto",
+            "a < b",
+        ] {
             let _ = run_str(&HtmlToTxt, s);
             let _ = run_str(&HtmlToMarkdown, s);
         }

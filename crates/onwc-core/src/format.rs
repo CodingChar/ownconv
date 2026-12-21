@@ -53,7 +53,10 @@ impl Format {
 
     pub fn from_extension(ext: &str) -> Option<Format> {
         let ext = ext.trim_start_matches('.').to_ascii_lowercase();
-        Self::ALL.iter().copied().find(|f| f.extensions().contains(&ext.as_str()))
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|f| f.extensions().contains(&ext.as_str()))
     }
 
     pub fn from_path(path: &Path) -> Option<Format> {
@@ -75,7 +78,12 @@ impl FromStr for Format {
     type Err = Error;
     fn from_str(s: &str) -> Result<Self, Error> {
         Self::from_extension(s)
-            .or_else(|| Self::ALL.iter().copied().find(|f| f.name().eq_ignore_ascii_case(s)))
+            .or_else(|| {
+                Self::ALL
+                    .iter()
+                    .copied()
+                    .find(|f| f.name().eq_ignore_ascii_case(s))
+            })
             .ok_or_else(|| Error::UnknownFormat(s.to_string()))
     }
 }
@@ -86,7 +94,10 @@ mod tests {
 
     #[test]
     fn extensiones_y_nombres() {
-        assert_eq!(Format::from_path(Path::new("a/B.MD")), Some(Format::Markdown));
+        assert_eq!(
+            Format::from_path(Path::new("a/B.MD")),
+            Some(Format::Markdown)
+        );
         assert_eq!("htm".parse::<Format>().unwrap(), Format::Html);
         assert_eq!("markdown".parse::<Format>().unwrap(), Format::Markdown);
         assert!("xyz".parse::<Format>().is_err());
