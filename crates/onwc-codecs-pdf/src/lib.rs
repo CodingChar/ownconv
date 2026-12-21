@@ -67,7 +67,7 @@ fn layout_config(opts: &Options, auto_landscape: bool) -> layout::Config {
         landscape,
         base_size: opts.int(OPT_FONT_SIZE.key, 11).clamp(6, 24) as f32,
         paper,
-        margin: (margin > 0).then(|| margin as f32 * MM_TO_PT),
+        margin: (margin > 0).then_some(margin as f32 * MM_TO_PT),
     }
 }
 
@@ -296,7 +296,7 @@ mod tests {
     fn media_box(pdf: &[u8]) -> (f32, f32) {
         let t = String::from_utf8_lossy(pdf);
         let i = t.find("/MediaBox [0 0 ").expect("MediaBox") + "/MediaBox [0 0 ".len();
-        let mut it = t[i..].split(|c| c == ' ' || c == ']');
+        let mut it = t[i..].split([' ', ']']);
         (
             it.next().unwrap().parse().unwrap(),
             it.next().unwrap().parse().unwrap(),
