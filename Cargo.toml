@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/onwc-core", "crates/onwc-codecs-text", "crates/onwc-codecs-office", "crates/onwc-codecs-pdf", "crates/onwc-engine", "crates/onwc-codecs-subs", "crates/onwc-codecs-audio", "crates/onwc-codecs-image", "crates/onwc-gui", "crates/onwc-cli"]
+members = ["crates/onwc-core", "crates/onwc-codecs-text", "crates/onwc-codecs-office", "crates/onwc-codecs-pdf", "crates/onwc-engine", "crates/onwc-codecs-subs", "crates/onwc-codecs-audio", "crates/onwc-codecs-image", "crates/onwc-codecs-archive", "crates/onwc-gui", "crates/onwc-cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,3 +17,15 @@ lto = true
 codegen-units = 1
 strip = true
 opt-level = "s"
+
+# Los compresores en modo desarrollo (pruebas) son lentos sin optimizar: se compilan optimizados.
+[profile.dev.package.lzma-rust2]
+opt-level = 3
+[profile.dev.package.ruzstd]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.libbz2-rs-sys]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3

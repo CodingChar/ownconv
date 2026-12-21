@@ -309,8 +309,6 @@ pub struct ArchiveOptions {
     pub password: Option<String>,
     /// Hilos para comprimir; 0 o 1 significa un solo hilo.
     pub threads: usize,
-    /// Codificación de los nombres de un ZIP sin la marca UTF-8 (por defecto, CP437).
-    pub name_encoding: Option<String>,
 }
 
 /// Lo que un contenedor sabe hacer; la CLI y la GUI lo leen sin conocer cada formato.

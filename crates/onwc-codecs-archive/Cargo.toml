@@ -1,0 +1,21 @@
+[package]
+name = "onwc-codecs-archive"
+description = "Contenedores (tar, zip) y capas de compresión (gzip, bzip2, xz, zstd) para OwnConv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+onwc-core = { path = "../onwc-core" }
+flate2 = "1"
+bzip2 = "0.6"
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "encoder", "xz", "optimization"] }
+ruzstd = "0.9"
+tar = { version = "0.4", default-features = false }
+# Sin `zstd` (trae la biblioteca en C y `cc`); AES para contraseñas.
+zip = { version = "9", default-features = false, features = ["deflate", "bzip2", "aes-crypto"] }
+
+[lints]
+workspace = true
