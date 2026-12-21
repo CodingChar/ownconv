@@ -355,6 +355,10 @@ pub fn transfer(
             (Ok(()), None) => Ok(()),
         }
     })?;
+    reader.finish_read(progress)?;
+    if progress.cancelled() {
+        return Err(Error::Cancelled);
+    }
     sink.finish()
 }
 

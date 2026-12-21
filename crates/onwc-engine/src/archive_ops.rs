@@ -152,27 +152,80 @@ pub fn default_pack_output(input: &Path, ext: &str) -> PathBuf {
     input.with_file_name(format!("{stem}.{ext}"))
 }
 
-/// Mueve el contenido de `src` a `dest`, fusionando carpetas y sustituyendo archivos.
-fn merge_move(src: &Path, dest: &Path) -> Result<()> {
+struct Move {
+    from: PathBuf,
+    to: PathBuf,
+    replace: bool,
+}
+
+// Validar toda la fusión antes de mover nada. Solo se desciende por directorios reales.
+fn plan_merge(src: &Path, dest: &Path, archive: &Path, plan: &mut Vec<Move>) -> Result<()> {
+    if !fs::symlink_metadata(dest)?.is_dir() {
+        return Err(Error::Invalid(format!(
+            "{}: se esperaba una carpeta",
+            dest.display()
+        )));
+    }
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let to = dest.join(entry.file_name());
-        let st = fs::symlink_metadata(entry.path())?;
-        match fs::symlink_metadata(&to) {
-            Ok(old) if st.is_dir() && old.is_dir() => merge_move(&entry.path(), &to)?,
-            Ok(old) if old.is_dir() => {
+        let from = entry.path();
+        let replace = match fs::symlink_metadata(&to) {
+            Ok(old) if old.is_dir() && entry.file_type()?.is_dir() => {
+                plan_merge(&from, &to, archive, plan)?;
+                continue;
+            }
+            Ok(old) if old.is_dir() || entry.file_type()?.is_dir() => {
                 return Err(Error::Invalid(format!(
-                    "{}: hay una carpeta con ese nombre",
+                    "{}: conflicto entre carpeta y archivo",
                     to.display()
-                )))
+                )));
             }
             Ok(_) => {
-                fs::remove_file(&to)?;
-                fs::rename(entry.path(), &to)?;
+                different(archive, &to)?;
+                true
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(entry.path(), &to)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
             Err(e) => return Err(e.into()),
+        };
+        plan.push(Move { from, to, replace });
+    }
+    Ok(())
+}
+
+fn apply_merge(plan: Vec<Move>, dest: &Path, progress: &Progress) -> Result<()> {
+    let backup = tempfile::tempdir_in(parent(dest))?;
+    let mut undo = Vec::new();
+    let apply = (|| -> Result<()> {
+        for (i, item) in plan.into_iter().enumerate() {
+            if progress.cancelled() {
+                return Err(Error::Cancelled);
+            }
+            if item.replace {
+                let saved = backup.path().join(i.to_string());
+                fs::rename(&item.to, &saved)?;
+                undo.push((saved, item.to.clone()));
+            }
+            fs::rename(&item.from, &item.to)?;
+            undo.push((item.to, item.from));
         }
+        Ok(())
+    })();
+    if let Err(error) = apply {
+        let mut failed = Vec::new();
+        for (from, to) in undo.into_iter().rev() {
+            if let Err(e) = fs::rename(&from, &to) {
+                failed.push(format!("{} → {} ({e})", from.display(), to.display()));
+            }
+        }
+        if !failed.is_empty() {
+            return Err(Error::Invalid(format!(
+                "{error}. Reversión incompleta, respaldo en {}. {}",
+                backup.keep().display(),
+                failed.join(", ")
+            )));
+        }
+        return Err(error);
     }
     Ok(())
 }
@@ -221,46 +274,46 @@ fn extract_container(
     let mut policy = Policy::new(st.limits, Platform::current());
     policy.input_size = Some(size);
     let mut sink = DiskSink::new(&tmp);
-    let run = transfer(&mut *reader, &mut sink, &mut policy, &st.progress);
-    let finish = run.and_then(|()| {
-        if fs::symlink_metadata(dest).is_ok() {
-            if !force {
-                return Err(Error::Exists(dest.to_path_buf()));
-            }
-            merge_move(&tmp, dest)?;
-            fs::remove_dir_all(&tmp)?;
-        } else {
-            fs::rename(&tmp, dest)?;
+    transfer(&mut *reader, &mut sink, &mut policy, &st.progress)?;
+    let files = count_files(&tmp)?;
+    if st.progress.cancelled() {
+        return Err(Error::Cancelled);
+    }
+    match fs::symlink_metadata(dest) {
+        Ok(_) if !force => return Err(Error::Exists(dest.to_path_buf())),
+        Ok(_) => {
+            let mut plan = Vec::new();
+            plan_merge(&tmp, dest, archive, &mut plan)?;
+            apply_merge(plan, dest, &st.progress)?;
         }
-        Ok(())
-    });
-    if let Err(e) = finish {
-        let _ = fs::remove_dir_all(&tmp);
-        return Err(e);
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs::rename(&tmp, dest)?;
+            let _ = staging.keep();
+        }
+        Err(e) => return Err(e.into()),
     }
     let bytes = policy.bytes();
     let mut warnings = policy.warnings;
     warnings.extend(sink.warnings);
     Ok(ExtractOutcome {
         dest: dest.to_path_buf(),
-        files: count_files(dest),
+        files,
         bytes,
         warnings,
     })
 }
 
-fn count_files(dir: &Path) -> u64 {
+fn count_files(dir: &Path) -> Result<u64> {
     let mut n = 0;
-    if let Ok(rd) = fs::read_dir(dir) {
-        for e in rd.flatten() {
-            match e.file_type() {
-                Ok(t) if t.is_dir() => n += count_files(&e.path()),
-                Ok(_) => n += 1,
-                Err(_) => {}
-            }
-        }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        n += if entry.file_type()?.is_dir() {
+            count_files(&entry.path())?
+        } else {
+            1
+        };
     }
-    n
+    Ok(n)
 }
 
 /// Copia `src` a `dst` aplicando la política (límites, razón de compresión) y la cancelación.

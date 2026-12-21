@@ -10,11 +10,34 @@ use std::io::{self, Read, Write};
 
 pub struct Tar;
 
-struct TarReader<'a>(tar::Archive<Box<dyn Read + 'a>>);
+struct TarReader<'a>(Box<dyn Read + 'a>);
 
 impl ArchiveReader for TarReader<'_> {
+    // TAR termina al primer bloque nulo. Solo al llegar a EOF el descompresor
+    // valida su tráiler. Limitamos el relleno aparte del contenido extraído.
+    fn finish_read(&mut self, progress: &onwc_core::archive::Progress) -> Result<()> {
+        let mut buf = [0; 8192];
+        let mut padding = 0;
+        loop {
+            if progress.cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let n = self.0.read(&mut buf)?;
+            if n == 0 {
+                return Ok(());
+            }
+            padding += n;
+            if padding > 16 * 1024 * 1024 || buf[..n].iter().any(|&b| b != 0) {
+                return Err(Error::Invalid(
+                    "relleno final de TAR inválido o excesivo".into(),
+                ));
+            }
+        }
+    }
+
     fn visit(&mut self, f: &mut dyn FnMut(&EntryMeta, &mut dyn Read) -> Result<()>) -> Result<()> {
-        for entry in self.0.entries()? {
+        let mut archive = tar::Archive::new(&mut self.0);
+        for entry in archive.entries()? {
             let mut e = entry?;
             let h = e.header();
             let kind = match h.entry_type() {
@@ -139,7 +162,7 @@ impl Container for Tar {
             Input::Stream(r) => r,
             Input::Seekable(r) => r,
         };
-        Ok(Box::new(TarReader(tar::Archive::new(r))))
+        Ok(Box::new(TarReader(r)))
     }
     fn create<'a>(
         &self,

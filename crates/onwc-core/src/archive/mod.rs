@@ -290,6 +290,11 @@ pub enum Output<'a> {
 
 /// Lee las entradas de un contenedor de una en una, sin cargarlo en memoria.
 pub trait ArchiveReader {
+    /// Valida el final de las capas que queden tras la última entrada.
+    fn finish_read(&mut self, _progress: &Progress) -> Result<()> {
+        Ok(())
+    }
+
     /// Llama a `f` por cada entrada, con su contenido. Si `f` falla, se detiene.
     fn visit(&mut self, f: &mut dyn FnMut(&EntryMeta, &mut dyn Read) -> Result<()>) -> Result<()>;
 }

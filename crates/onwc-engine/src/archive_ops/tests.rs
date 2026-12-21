@@ -426,3 +426,45 @@ fn pack_nunca_reemplaza_una_entrada_explicita() {
         assert_eq!(fs::read(input).unwrap(), b"original");
     }
 }
+
+#[test]
+fn un_tar_con_trailer_truncado_no_se_publica() {
+    let reg = archive_registry();
+    let t = Tmp::new("trailer");
+    fs::write(t.p("doc"), "hola").unwrap();
+    for ext in ["gz", "xz", "bz2", "zst"] {
+        let path = t.p(&format!("a.tar.{ext}"));
+        pack(&reg, &[t.p("doc")], &path, &[], false, &st()).unwrap();
+        test_archive(&reg, &path, &st()).unwrap();
+        let f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_len(f.metadata().unwrap().len() - 4).unwrap();
+        drop(f);
+        assert!(test_archive(&reg, &path, &st()).is_err(), "{ext}");
+        assert!(extract(&reg, &path, Some(&t.p("out")), false, &st()).is_err());
+        assert!(repack(&reg, &path, &t.p("out.zip"), false, &st()).is_err());
+        assert!(!t.p("out").exists() && !t.p("out.zip").exists());
+    }
+}
+
+#[test]
+fn fusion_revierte_cambios_si_falla_un_movimiento_posterior() {
+    let t = Tmp::new("rollback");
+    fs::create_dir(t.p("dest")).unwrap();
+    fs::write(t.p("dest/a"), "original").unwrap();
+    fs::write(t.p("a"), "nuevo").unwrap();
+    let plan = vec![
+        Move {
+            from: t.p("a"),
+            to: t.p("dest/a"),
+            replace: true,
+        },
+        Move {
+            from: t.p("falta"),
+            to: t.p("dest/b"),
+            replace: false,
+        },
+    ];
+    assert!(apply_merge(plan, &t.p("dest"), &Progress::default()).is_err());
+    assert_eq!(fs::read(t.p("dest/a")).unwrap(), b"original");
+    assert_eq!(t.names("dest"), ["a"]);
+}
