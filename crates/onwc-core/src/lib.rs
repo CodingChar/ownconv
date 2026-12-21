@@ -11,4 +11,7 @@ pub mod text;
 pub use convert::{Converter, Loss, Registry, Route};
 pub use error::{Error, Result};
 pub use format::Format;
-pub use options::{OptionKind, OptionSpec, Options};
+pub use options::{
+    csv_options, OptionKind, OptionSpec, Options, OPT_CSV_BOM, OPT_CSV_DELIMITER,
+    OPT_CSV_INPUT_DELIMITER,
+};

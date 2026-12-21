@@ -1,7 +1,7 @@
 //! Hojas de cálculo: XLSX, XLS y ODS ↔ CSV/TSV y entre sí.
 use crate::{odt_write, zipio};
 use calamine::{Data, Reader};
-use onwc_core::{Converter, Error, Format, Loss, Options, Result};
+use onwc_core::{csv_options, Converter, Error, Format, Loss, OptionSpec, Options, Result};
 use std::io::{BufRead, Cursor, Read, Write};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -338,18 +338,18 @@ pub fn write_ods(sheets: &[Sheet]) -> Result<Vec<u8>> {
 
 // -------------------------------------------------------------- conversores
 
-fn delimiter(f: Format) -> u8 {
-    if f == Format::Tsv {
-        b'\t'
-    } else {
-        b','
-    }
-}
-
 /// Escribe filas de texto como CSV o TSV.
-pub fn write_delimited(rows: &[Vec<String>], delim: u8, out: &mut dyn Write) -> Result<()> {
+pub fn write_delimited(
+    rows: &[Vec<String>],
+    to: Format,
+    out: &mut dyn Write,
+    opts: &Options,
+) -> Result<()> {
+    if opts.write_bom(to) {
+        out.write_all(b"\xEF\xBB\xBF")?;
+    }
     let mut w = csv::WriterBuilder::new()
-        .delimiter(delim)
+        .delimiter(opts.write_delimiter(to))
         .flexible(true)
         .from_writer(out);
     for r in rows {
@@ -367,6 +367,9 @@ pub struct SheetToTable {
 }
 
 impl Converter for SheetToTable {
+    fn options(&self) -> &'static [OptionSpec] {
+        csv_options(Format::Xlsx, self.to)
+    }
     fn input_format(&self) -> Format {
         self.from
     }
@@ -384,8 +387,11 @@ impl Converter for SheetToTable {
         let sheet = sheets
             .first()
             .ok_or_else(|| Error::Invalid("el libro no tiene hojas".into()))?;
+        if opts.write_bom(self.to) {
+            out.write_all(b"\xEF\xBB\xBF")?;
+        }
         let mut w = csv::WriterBuilder::new()
-            .delimiter(delimiter(self.to))
+            .delimiter(opts.write_delimiter(self.to))
             .flexible(true)
             .from_writer(out);
         for row in &sheet.rows {
@@ -404,15 +410,18 @@ pub struct TableToSheet {
 }
 
 impl Converter for TableToSheet {
+    fn options(&self) -> &'static [OptionSpec] {
+        csv_options(self.from, Format::Xlsx)
+    }
     fn input_format(&self) -> Format {
         self.from
     }
     fn output_format(&self) -> Format {
         self.to
     }
-    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, opts: &Options) -> Result<()> {
         let mut rdr = csv::ReaderBuilder::new()
-            .delimiter(delimiter(self.from))
+            .delimiter(opts.read_delimiter(self.from))
             .has_headers(false)
             .flexible(true)
             .from_reader(input);

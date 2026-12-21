@@ -58,6 +58,32 @@ fn ida_y_vuelta_de_tar_zip_y_7z_con_todo_tipo_de_entradas() {
 }
 
 #[test]
+fn el_zip_siempre_se_marca_como_unix_tambien_al_crearlo_en_windows() {
+    let reg = registry();
+    let t = Tmp::new("zipsys");
+    let mut m = EntryMeta::file("run.sh", 3);
+    m.mode = Some(0o755);
+    write_archive(
+        &reg,
+        ArchiveKind::Zip,
+        &t.join("a.zip"),
+        &[(m, b"hi\n".to_vec())],
+        &ArchiveOptions::default(),
+    );
+    let raw = fs::read(t.join("a.zip")).unwrap();
+    let i = raw.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+    assert_eq!(raw[i + 5], 3, "«versión hecha por»: el byte alto 3 es Unix");
+    let got = read_archive(
+        &reg,
+        ArchiveKind::Zip,
+        &t.join("a.zip"),
+        &ArchiveOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(got[0].0.mode.map(|m| m & 0o777), Some(0o755));
+}
+
+#[test]
 fn niveles_de_zip_y_almacenado() {
     let reg = registry();
     let t = Tmp::new("niveles");

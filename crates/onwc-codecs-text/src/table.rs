@@ -1,13 +1,6 @@
 //! Tablas: CSV, TSV, JSON, y tablas HTML y Markdown.
-use onwc_core::{Converter, Error, Format, Loss, Options, Result};
+use onwc_core::{csv_options, Converter, Error, Format, Loss, OptionSpec, Options, Result};
 use std::io::{BufRead, Write};
-
-fn delimiter(f: Format) -> u8 {
-    match f {
-        Format::Tsv => b'\t',
-        _ => b',',
-    }
-}
 
 fn csv_err(e: csv::Error) -> Error {
     match e.kind() {
@@ -19,19 +12,30 @@ fn csv_err(e: csv::Error) -> Error {
     }
 }
 
-fn reader(f: Format, input: &mut dyn BufRead) -> csv::Reader<&mut dyn BufRead> {
+fn reader<'a>(
+    f: Format,
+    input: &'a mut dyn BufRead,
+    opts: &Options,
+) -> csv::Reader<&'a mut dyn BufRead> {
     csv::ReaderBuilder::new()
-        .delimiter(delimiter(f))
+        .delimiter(opts.read_delimiter(f))
         .has_headers(false)
         .flexible(true)
         .from_reader(input)
 }
 
-fn writer(f: Format, out: &mut dyn Write) -> csv::Writer<&mut dyn Write> {
-    csv::WriterBuilder::new()
-        .delimiter(delimiter(f))
+fn writer<'a>(
+    f: Format,
+    out: &'a mut dyn Write,
+    opts: &Options,
+) -> Result<csv::Writer<&'a mut dyn Write>> {
+    if opts.write_bom(f) {
+        out.write_all(b"\xEF\xBB\xBF")?;
+    }
+    Ok(csv::WriterBuilder::new()
+        .delimiter(opts.write_delimiter(f))
         .flexible(true)
-        .from_writer(out)
+        .from_writer(out))
 }
 
 /// CSV ↔ TSV, en flujo y sin cargar la tabla en memoria.
@@ -47,6 +51,9 @@ impl Retabulate {
 }
 
 impl Converter for Retabulate {
+    fn options(&self) -> &'static [OptionSpec] {
+        csv_options(self.from, self.to)
+    }
     fn input_format(&self) -> Format {
         self.from
     }
@@ -57,10 +64,10 @@ impl Converter for Retabulate {
         &self,
         input: &mut dyn BufRead,
         output: &mut dyn Write,
-        _opts: &Options,
+        opts: &Options,
     ) -> Result<()> {
-        let mut rdr = reader(self.from, input);
-        let mut wtr = writer(self.to, output);
+        let mut rdr = reader(self.from, input, opts);
+        let mut wtr = writer(self.to, output, opts)?;
         let mut rec = csv::ByteRecord::new();
         while rdr.read_byte_record(&mut rec).map_err(csv_err)? {
             wtr.write_byte_record(&rec).map_err(csv_err)?;
@@ -87,6 +94,9 @@ impl TableToJson {
 }
 
 impl Converter for TableToJson {
+    fn options(&self) -> &'static [OptionSpec] {
+        csv_options(self.from, Format::Json)
+    }
     fn input_format(&self) -> Format {
         self.from
     }
@@ -96,8 +106,8 @@ impl Converter for TableToJson {
     fn loss(&self) -> Loss {
         Loss::Possible("todos los valores se guardan como texto")
     }
-    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
-        let mut rdr = reader(self.from, input);
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, opts: &Options) -> Result<()> {
+        let mut rdr = reader(self.from, input, opts);
         let mut records = rdr.records();
         let Some(first) = records.next() else {
             out.write_all(b"[]\n")?;
@@ -157,6 +167,9 @@ impl JsonToTable {
 }
 
 impl Converter for JsonToTable {
+    fn options(&self) -> &'static [OptionSpec] {
+        csv_options(Format::Json, self.to)
+    }
     fn input_format(&self) -> Format {
         Format::Json
     }
@@ -166,7 +179,7 @@ impl Converter for JsonToTable {
     fn loss(&self) -> Loss {
         Loss::Possible("se pierden los tipos (números, booleanos y nulos pasan a texto)")
     }
-    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, opts: &Options) -> Result<()> {
         use serde_json::Value;
         let value: Value = serde_json::from_reader(input)
             .map_err(|e| Error::Invalid(format!("JSON no válido: {e}")))?;
@@ -189,7 +202,7 @@ impl Converter for JsonToTable {
                 }
             }
         }
-        let mut wtr = writer(self.to, out);
+        let mut wtr = writer(self.to, out, opts)?;
         if header.is_empty() {
             return Ok(());
         }
@@ -221,8 +234,13 @@ impl Converter for JsonToTable {
     }
 }
 
-pub(crate) fn write_rows(f: Format, rows: &[Vec<String>], out: &mut dyn Write) -> Result<()> {
-    let mut wtr = writer(f, out);
+pub(crate) fn write_rows(
+    f: Format,
+    rows: &[Vec<String>],
+    out: &mut dyn Write,
+    opts: &Options,
+) -> Result<()> {
+    let mut wtr = writer(f, out, opts)?;
     for r in rows {
         wtr.write_record(r).map_err(csv_err)?;
     }
@@ -230,8 +248,8 @@ pub(crate) fn write_rows(f: Format, rows: &[Vec<String>], out: &mut dyn Write) -
     Ok(())
 }
 
-fn read_rows(f: Format, input: &mut dyn BufRead) -> Result<Vec<Vec<String>>> {
-    let mut rdr = reader(f, input);
+fn read_rows(f: Format, input: &mut dyn BufRead, opts: &Options) -> Result<Vec<Vec<String>>> {
+    let mut rdr = reader(f, input, opts);
     let mut rows = Vec::new();
     for rec in rdr.records() {
         rows.push(rec.map_err(csv_err)?.iter().map(str::to_string).collect());
@@ -251,6 +269,9 @@ impl TableToHtml {
 }
 
 impl Converter for TableToHtml {
+    fn options(&self) -> &'static [OptionSpec] {
+        csv_options(self.from, Format::Html)
+    }
     fn input_format(&self) -> Format {
         self.from
     }
@@ -260,12 +281,12 @@ impl Converter for TableToHtml {
     fn loss(&self) -> Loss {
         Loss::Possible("se pierde el cálculo automático y los estilos")
     }
-    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, opts: &Options) -> Result<()> {
         out.write_all(
             b"<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n\
               <title>Tabla</title>\n</head>\n<body>\n<table>\n",
         )?;
-        let mut rdr = reader(self.from, input);
+        let mut rdr = reader(self.from, input, opts);
         for (i, rec) in rdr.records().enumerate() {
             let rec = rec.map_err(csv_err)?;
             let (tag, pre, post) = if i == 0 {
@@ -305,6 +326,9 @@ fn md_cell(s: &str) -> String {
 }
 
 impl Converter for TableToMarkdown {
+    fn options(&self) -> &'static [OptionSpec] {
+        csv_options(self.from, Format::Markdown)
+    }
     fn input_format(&self) -> Format {
         self.from
     }
@@ -314,8 +338,8 @@ impl Converter for TableToMarkdown {
     fn loss(&self) -> Loss {
         Loss::Possible("se pierde el cálculo automático y los estilos")
     }
-    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
-        let rows = read_rows(self.from, input)?;
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, opts: &Options) -> Result<()> {
+        let rows = read_rows(self.from, input, opts)?;
         let width = rows.iter().map(Vec::len).max().unwrap_or(0);
         if width == 0 {
             return Ok(());

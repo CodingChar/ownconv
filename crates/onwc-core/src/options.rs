@@ -1,4 +1,4 @@
-use crate::{error::*, text};
+use crate::{error::*, format::Format, text};
 use std::collections::BTreeMap;
 
 /// Tipo y rango de una opción declarada por un códec.
@@ -63,6 +63,54 @@ fn parse_bool(v: &str) -> Option<bool> {
     }
 }
 
+// ---- CSV y TSV: opciones comunes a todos los códecs que leen o escriben tablas.
+
+/// Separador de columnas al leer un CSV (un TSV siempre usa tabulador).
+pub const OPT_CSV_INPUT_DELIMITER: OptionSpec = OptionSpec {
+    key: "csv.input_delimiter",
+    label: "Separador de columnas del CSV de entrada",
+    kind: OptionKind::Choice(&[",", ";", "tab", "|"]),
+    default: ",",
+};
+/// Separador de columnas al escribir un CSV (un TSV siempre usa tabulador).
+pub const OPT_CSV_DELIMITER: OptionSpec = OptionSpec {
+    key: "csv.delimiter",
+    label: "Separador de columnas del CSV de salida",
+    kind: OptionKind::Choice(&[",", ";", "tab", "|"]),
+    default: ",",
+};
+/// Marca de orden de bytes UTF-8 al principio: Excel la necesita para abrir bien acentos y eñes.
+pub const OPT_CSV_BOM: OptionSpec = OptionSpec {
+    key: "csv.bom",
+    label: "Añadir marca UTF-8 (BOM) para Excel",
+    kind: OptionKind::Bool,
+    default: "no",
+};
+
+/// Opciones de tabla que concierne a una conversión según sus formatos de entrada y salida.
+pub fn csv_options(from: Format, to: Format) -> &'static [OptionSpec] {
+    const IN: OptionSpec = OPT_CSV_INPUT_DELIMITER;
+    const OUT: OptionSpec = OPT_CSV_DELIMITER;
+    const BOM: OptionSpec = OPT_CSV_BOM;
+    match (from == Format::Csv, to == Format::Csv, to == Format::Tsv) {
+        (true, true, _) => &[IN, OUT, BOM],
+        (true, false, true) => &[IN, BOM],
+        (true, false, false) => &[IN],
+        (false, true, _) => &[OUT, BOM],
+        (false, false, true) => &[BOM],
+        (false, false, false) => &[],
+    }
+}
+
+fn delimiter_byte(value: &str) -> u8 {
+    match value.trim().to_ascii_lowercase().as_str() {
+        ";" => b';',
+        "tab" | "\\t" => b'\t',
+        "|" => b'|',
+        _ => b',',
+    }
+}
+
 /// Opciones de una conversión. Cada códec usa las que le conciernen.
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -112,6 +160,27 @@ impl Options {
 
     pub fn text<'a>(&'a self, key: &str, default: &'a str) -> &'a str {
         self.get(key).unwrap_or(default)
+    }
+
+    /// Separador al leer una tabla en el formato `f`.
+    pub fn read_delimiter(&self, f: Format) -> u8 {
+        match f {
+            Format::Tsv => b'\t',
+            _ => delimiter_byte(self.text(OPT_CSV_INPUT_DELIMITER.key, ",")),
+        }
+    }
+
+    /// Separador al escribir una tabla en el formato `f`.
+    pub fn write_delimiter(&self, f: Format) -> u8 {
+        match f {
+            Format::Tsv => b'\t',
+            _ => delimiter_byte(self.text(OPT_CSV_DELIMITER.key, ",")),
+        }
+    }
+
+    /// Si hay que empezar la salida CSV/TSV con la marca UTF-8.
+    pub fn write_bom(&self, f: Format) -> bool {
+        matches!(f, Format::Csv | Format::Tsv) && self.bool(OPT_CSV_BOM.key, false)
     }
 }
 

@@ -617,6 +617,9 @@ impl HtmlTableToTable {
 }
 
 impl Converter for HtmlTableToTable {
+    fn options(&self) -> &'static [onwc_core::OptionSpec] {
+        onwc_core::csv_options(Format::Html, self.to)
+    }
     fn input_format(&self) -> Format {
         Format::Html
     }
@@ -629,10 +632,10 @@ impl Converter for HtmlTableToTable {
     fn loss(&self) -> Loss {
         Loss::Possible("solo se extrae la primera tabla; se pierde el resto del documento")
     }
-    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, opts: &Options) -> Result<()> {
         let rows = first_table(&read_all(input)?)
             .ok_or_else(|| onwc_core::Error::Invalid("el HTML no contiene ninguna tabla".into()))?;
-        crate::table::write_rows(self.to, &rows, out)
+        crate::table::write_rows(self.to, &rows, out, opts)
     }
 }
 

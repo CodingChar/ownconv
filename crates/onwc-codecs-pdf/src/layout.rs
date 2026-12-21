@@ -33,13 +33,22 @@ struct Line {
 pub struct Config {
     pub landscape: bool,
     pub base_size: f32,
+    /// Ancho y alto del papel en vertical, en puntos (1 pt = 1/72 de pulgada).
+    pub paper: (f32, f32),
+    /// Margen en puntos; sin valor, el predeterminado de cada orientación.
+    pub margin: Option<f32>,
 }
+
+/// A4 en vertical.
+pub const A4: (f32, f32) = (595.28, 841.89);
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             landscape: false,
             base_size: 11.0,
+            paper: A4,
+            margin: None,
         }
     }
 }
@@ -647,12 +656,13 @@ fn draw_row(
 
 /// Maqueta un documento y devuelve los bytes del PDF.
 pub fn render(doc: &Document, cfg: &Config) -> Vec<u8> {
-    let (w, h) = if cfg.landscape {
-        (841.89, 595.28)
-    } else {
-        (595.28, 841.89)
-    };
-    let margin = if cfg.landscape { 40.0 } else { 62.0 };
+    let (pw, ph) = cfg.paper;
+    let (w, h) = if cfg.landscape { (ph, pw) } else { (pw, ph) };
+    // Nunca se deja un texto más estrecho de ~150 pt, aunque se pida un margen enorme.
+    let margin = cfg
+        .margin
+        .unwrap_or(if cfg.landscape { 40.0 } else { 62.0 })
+        .clamp(0.0, ((w - 150.0) / 2.0).max(0.0));
     let mut p = Painter {
         pages: Vec::new(),
         content: String::new(),

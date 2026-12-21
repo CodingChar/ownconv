@@ -9,8 +9,8 @@ use onwc_core::{
 };
 use std::io::{self, Read, Write};
 use zip::{
-    result::ZipError, write::SimpleFileOptions, AesMode, CompressionMethod, DateTime, ZipArchive,
-    ZipWriter,
+    result::ZipError, write::SimpleFileOptions, AesMode, CompressionMethod, DateTime, System,
+    ZipArchive, ZipWriter,
 };
 
 pub struct Zip;
@@ -101,6 +101,8 @@ impl ArchiveWriter for ZipOut<'_> {
         let mut o = SimpleFileOptions::default()
             .compression_method(method)
             .compression_level(self.level)
+            // Sin esto, creado en Windows el ZIP se marca como DOS y pierde permisos Unix y enlaces.
+            .system(System::Unix)
             .last_modified_time(unix_to_dos(meta.mtime.unwrap_or(315_532_800)))
             .large_file(meta.size >= u64::from(u32::MAX));
         if let Some(m) = meta.mode {
