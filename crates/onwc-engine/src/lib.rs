@@ -190,11 +190,12 @@ pub fn convert_file(reg: &Registry, req: &Request) -> Result<Outcome> {
         &req.opts,
         req.overwrite,
     )?;
-    let warnings = route
+    let mut warnings: Vec<String> = route
         .warnings()
         .into_iter()
         .map(|(a, b, m)| format!("{a} → {b}: {m}"))
         .collect();
+    warnings.extend(route.inapplicable_options(&req.opts));
     Ok(Outcome {
         output: dest,
         warnings,

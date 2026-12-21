@@ -10,4 +10,4 @@ pub mod text;
 pub use convert::{Converter, Loss, Registry, Route};
 pub use error::{Error, Result};
 pub use format::Format;
-pub use options::Options;
+pub use options::{OptionKind, OptionSpec, Options};

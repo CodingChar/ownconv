@@ -382,6 +382,7 @@ impl Model {
             to_encoding: self.to_encoding.clone(),
             eol: self.eol,
             sheet: None,
+            ..Options::default()
         }
     }
 

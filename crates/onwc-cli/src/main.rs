@@ -50,6 +50,9 @@ enum Cmd {
         /// Hoja de cálculo a exportar (nombre o número desde 1).
         #[arg(long)]
         sheet: Option<String>,
+        /// Opción del formato de destino, `clave=valor` (repetible). Vea `onwc options`.
+        #[arg(long = "opt", value_name = "CLAVE=VALOR")]
+        opt: Vec<String>,
         /// Exporta cada hoja de un libro a su propio archivo (CSV/TSV).
         #[arg(long, conflicts_with = "sheet")]
         all_sheets: bool,
@@ -70,6 +73,11 @@ enum Cmd {
     Formats,
     /// Muestra la ruta de conversión entre dos formatos.
     Routes { from: Format, to: Format },
+    /// Lista las opciones de conversión (`--opt clave=valor`), de un formato de destino o todas.
+    Options {
+        /// Formato de destino; sin él se muestran todas las opciones.
+        to: Option<Format>,
+    },
     /// Entrada «Extraer con OwnConv…» en el menú contextual del explorador de archivos.
     Shell {
         #[command(subcommand)]
@@ -146,7 +154,12 @@ fn convert_one(job: &Job, input: &str) -> Result<(), Error> {
         for (a, b, msg) in route.warnings() {
             eprintln!("aviso ({input}, {a} → {b}): {msg}");
         }
+        for msg in route.inapplicable_options(&job.opts) {
+            eprintln!("aviso ({input}): {msg}");
+        }
     }
+    let mut warnings = warnings;
+    warnings.extend(route.inapplicable_options(&job.opts));
     if job.json {
         if let Ok(mut w) = job.warnings.lock() {
             w.insert(input.to_string(), warnings);
@@ -297,6 +310,29 @@ fn run(cli: Cli) -> Result<bool, Error> {
             }
             Ok(true)
         }
+        Cmd::Options { to } => {
+            let reg = registry();
+            let specs = match to {
+                Some(t) => reg.options_for_target(t),
+                None => reg.all_options(),
+            };
+            if specs.is_empty() {
+                println!("sin opciones declaradas");
+            }
+            for s in specs {
+                let kind = match s.kind {
+                    onwc_core::OptionKind::Choice(c) => format!("uno de: {}", c.join(", ")),
+                    onwc_core::OptionKind::Int { min, max } => format!("entero de {min} a {max}"),
+                    onwc_core::OptionKind::Bool => "sí/no".to_string(),
+                    onwc_core::OptionKind::Text => "texto".to_string(),
+                };
+                println!(
+                    "{:<22} {} [{kind}; por defecto {}]",
+                    s.key, s.label, s.default
+                );
+            }
+            Ok(true)
+        }
         Cmd::Routes { from, to } => {
             let reg = registry();
             let route = reg.route(from, to)?;
@@ -316,6 +352,7 @@ fn run(cli: Cli) -> Result<bool, Error> {
             to_encoding,
             eol,
             sheet,
+            opt,
             all_sheets,
             force,
             jobs,
@@ -323,6 +360,14 @@ fn run(cli: Cli) -> Result<bool, Error> {
             json,
         } => {
             let reg = registry();
+            let mut values = std::collections::BTreeMap::new();
+            for o in &opt {
+                let (k, v) = o.split_once('=').ok_or_else(|| {
+                    Error::Invalid(format!("--opt «{o}»: use la forma clave=valor"))
+                })?;
+                reg.check_option(k.trim(), v.trim())?;
+                values.insert(k.trim().to_string(), v.trim().to_string());
+            }
             let many = inputs.len() > 1;
             if json && output.as_deref().is_some_and(|o| o == Path::new("-")) {
                 return Err(Error::Invalid(
@@ -344,6 +389,7 @@ fn run(cli: Cli) -> Result<bool, Error> {
                         Eol::Crlf => LineEnding::Crlf,
                     }),
                     sheet,
+                    values,
                 },
                 to,
                 from,

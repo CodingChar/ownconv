@@ -3,12 +3,43 @@
 mod pdf;
 
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
-use onwc_core::{Converter, Error, Format, Loss, Options, Registry, Result};
+use onwc_core::{
+    Converter, Error, Format, Loss, OptionKind, OptionSpec, Options, Registry, Result,
+};
 use std::io::{BufRead, Cursor, Read, Write};
 
 /// Archivo de imagen máximo en memoria y memoria máxima de decodificación.
 const MAX_FILE: u64 = 256 * 1024 * 1024;
 const MAX_ALLOC: u64 = 768 * 1024 * 1024;
+
+/// Calidad del JPEG de salida.
+pub const OPT_JPEG_QUALITY: OptionSpec = OptionSpec {
+    key: "image.jpeg_quality",
+    label: "Calidad JPEG (1 a 100)",
+    kind: OptionKind::Int { min: 1, max: 100 },
+    default: "92",
+};
+/// Lado mayor máximo de la imagen de salida; 0 conserva el tamaño original.
+pub const OPT_MAX_SIDE: OptionSpec = OptionSpec {
+    key: "image.max_side",
+    label: "Lado mayor máximo en píxeles (0 = tamaño original)",
+    kind: OptionKind::Int {
+        min: 0,
+        max: 30_000,
+    },
+    default: "0",
+};
+static OPTS_RESIZE: [OptionSpec; 1] = [OPT_MAX_SIDE];
+static OPTS_RESIZE_JPEG: [OptionSpec; 2] = [OPT_MAX_SIDE, OPT_JPEG_QUALITY];
+
+/// Reduce la imagen para que su lado mayor no pase de `max_side`; nunca la agranda.
+fn shrink(img: DynamicImage, max_side: i64) -> DynamicImage {
+    let max = u32::try_from(max_side).unwrap_or(0);
+    if max == 0 || (img.width() <= max && img.height() <= max) {
+        return img;
+    }
+    img.resize(max, max, image::imageops::FilterType::Lanczos3)
+}
 
 fn bad(e: impl std::fmt::Display) -> Error {
     Error::Invalid(format!("imagen no válida o no admitida: {e}"))
@@ -65,7 +96,7 @@ fn flatten(img: DynamicImage) -> DynamicImage {
     DynamicImage::ImageRgba8(rgba).to_rgb8().into()
 }
 
-fn encode(img: DynamicImage, to: Format, out: &mut dyn Write) -> Result<()> {
+fn encode(img: DynamicImage, to: Format, out: &mut dyn Write, quality: u8) -> Result<()> {
     let mut buf = Cursor::new(Vec::new());
     match to {
         Format::Jpeg => {
@@ -80,7 +111,7 @@ fn encode(img: DynamicImage, to: Format, out: &mut dyn Write) -> Result<()> {
                 DynamicImage::ImageLuma8(_) | DynamicImage::ImageRgb8(_) => rgb,
                 other => other.to_rgb8().into(),
             };
-            let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 92);
+            let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
             rgb.write_with_encoder(enc).map_err(bad)?;
         }
         Format::Bmp => {
@@ -144,9 +175,18 @@ impl Converter for ImgToImg {
             _ => Loss::None,
         }
     }
-    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, _opts: &Options) -> Result<()> {
+    fn options(&self) -> &'static [OptionSpec] {
+        if self.to == Format::Jpeg {
+            &OPTS_RESIZE_JPEG
+        } else {
+            &OPTS_RESIZE
+        }
+    }
+    fn convert(&self, input: &mut dyn BufRead, out: &mut dyn Write, opts: &Options) -> Result<()> {
         let bytes = read_all(input)?;
-        encode(decode(&bytes, self.from)?, self.to, out)
+        let img = shrink(decode(&bytes, self.from)?, opts.int(OPT_MAX_SIDE.key, 0));
+        let quality = opts.int(OPT_JPEG_QUALITY.key, 92).clamp(1, 100) as u8;
+        encode(img, self.to, out, quality)
     }
 }
 

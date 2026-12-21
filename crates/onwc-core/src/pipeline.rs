@@ -21,6 +21,7 @@ fn run_inner(
     output: &mut dyn Write,
     opts: &Options,
 ) -> Result<()> {
+    route.validate_options(opts)?;
     let pre = !is_utf8(&opts.from_encoding);
     let post = !is_utf8(&opts.to_encoding) || opts.eol.is_some();
     if (pre && !route.from.is_text()) || (post && !route.to.is_text()) {

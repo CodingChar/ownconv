@@ -136,3 +136,70 @@ fn jpeg_info_lee_dimensiones() {
     assert_eq!(pdf::jpeg_info(&jpg), Some((33, 21, 3)));
     assert_eq!(pdf::jpeg_info(b"no jpeg"), None);
 }
+
+fn convert_with(from: Format, to: Format, data: &[u8], opts: &Options) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    ImgToImg { from, to }.convert(&mut &data[..], &mut out, opts)?;
+    Ok(out)
+}
+
+#[test]
+fn la_calidad_jpeg_se_respeta() {
+    let png = png_of(&sample(96, 96, 255));
+    let mut low = Options::default();
+    low.set(OPT_JPEG_QUALITY.key, "10");
+    let mut high = Options::default();
+    high.set(OPT_JPEG_QUALITY.key, "98");
+    let a = convert_with(Format::Png, Format::Jpeg, &png, &low).unwrap();
+    let b = convert_with(Format::Png, Format::Jpeg, &png, &high).unwrap();
+    assert!(a.len() < b.len(), "{} !< {}", a.len(), b.len());
+}
+
+#[test]
+fn el_lado_maximo_reduce_sin_agrandar() {
+    let png = png_of(&sample(200, 100, 255));
+    let mut o = Options::default();
+    o.set(OPT_MAX_SIDE.key, "50");
+    let out = convert_with(Format::Png, Format::Bmp, &png, &o).unwrap();
+    assert_eq!(
+        decode(&out, Format::Bmp).unwrap().to_rgba8().dimensions(),
+        (50, 25)
+    );
+    o.set(OPT_MAX_SIDE.key, "500"); // mayor que la imagen: no la agranda
+    let out = convert_with(Format::Png, Format::Bmp, &png, &o).unwrap();
+    assert_eq!(
+        decode(&out, Format::Bmp).unwrap().to_rgba8().dimensions(),
+        (200, 100)
+    );
+}
+
+#[test]
+fn las_opciones_se_declaran_por_destino() {
+    let mut r = Registry::new();
+    register_all(&mut r);
+    let jpeg: Vec<_> = r
+        .options_for_target(Format::Jpeg)
+        .iter()
+        .map(|s| s.key)
+        .collect();
+    assert_eq!(jpeg, ["image.max_side", "image.jpeg_quality"]);
+    let png: Vec<_> = r
+        .options_for_target(Format::Png)
+        .iter()
+        .map(|s| s.key)
+        .collect();
+    assert_eq!(png, ["image.max_side"]);
+    // La calidad no se ofrece para un destino que no la usa, y se avisa si se fija igual.
+    let route = r.route(Format::Png, Format::Bmp).unwrap();
+    let mut o = Options::default();
+    o.set(OPT_JPEG_QUALITY.key, "50");
+    assert_eq!(route.inapplicable_options(&o).len(), 1);
+    // Un valor fuera de rango es un error claro, no se corrige en silencio.
+    let route = r.route(Format::Png, Format::Jpeg).unwrap();
+    o.set(OPT_JPEG_QUALITY.key, "500");
+    let e = route.validate_options(&o).unwrap_err().to_string();
+    assert!(
+        e.contains("image.jpeg_quality") && e.contains("rango"),
+        "{e}"
+    );
+}

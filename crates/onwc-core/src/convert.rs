@@ -1,5 +1,9 @@
 //! Contrato de los códecs y grafo de conversiones.
-use crate::{error::*, format::Format, options::Options};
+use crate::{
+    error::*,
+    format::Format,
+    options::{OptionSpec, Options},
+};
 use std::io::{BufRead, Cursor, Write};
 
 /// Qué se puede perder al aplicar una conversión.
@@ -20,6 +24,10 @@ pub trait Converter: Send + Sync {
     /// extraer una tabla de un documento): evita rutas absurdas como TXT → CSV.
     fn chainable(&self) -> bool {
         true
+    }
+    /// Opciones declaradas que este conversor entiende (ver `OptionSpec`).
+    fn options(&self) -> &'static [OptionSpec] {
+        &[]
     }
     fn convert(
         &self,
@@ -53,6 +61,46 @@ impl Registry {
 
     pub fn converters(&self) -> impl Iterator<Item = &dyn Converter> {
         self.converters.iter().map(|c| c.as_ref())
+    }
+
+    /// Opciones que admite algún conversor que produce `to`, sin repetir claves.
+    pub fn options_for_target(&self, to: Format) -> Vec<OptionSpec> {
+        let mut v: Vec<OptionSpec> = Vec::new();
+        for c in self.converters.iter().filter(|c| c.output_format() == to) {
+            for s in c.options() {
+                if !v.iter().any(|o| o.key == s.key) {
+                    v.push(*s);
+                }
+            }
+        }
+        v
+    }
+
+    /// Todas las opciones declaradas por cualquier conversor, sin repetir claves.
+    pub fn all_options(&self) -> Vec<OptionSpec> {
+        let mut v: Vec<OptionSpec> = Vec::new();
+        for c in &self.converters {
+            for s in c.options() {
+                if !v.iter().any(|o| o.key == s.key) {
+                    v.push(*s);
+                }
+            }
+        }
+        v.sort_by_key(|s| s.key);
+        v
+    }
+
+    /// Comprueba que `key=value` es una opción conocida y de valor válido, aunque no
+    /// se aplique a la ruta concreta (sirve para detectar erratas en la línea de órdenes).
+    pub fn check_option(&self, key: &str, value: &str) -> Result<()> {
+        let all = self.all_options();
+        match all.iter().find(|s| s.key == key) {
+            Some(s) => s.validate(value),
+            None => Err(Error::Invalid(format!(
+                "opción desconocida «{key}»; las disponibles son: {}",
+                all.iter().map(|s| s.key).collect::<Vec<_>>().join(", ")
+            ))),
+        }
     }
 
     /// Ruta de menor coste: cada paso cuesta 1 y cada paso con pérdida 10,
@@ -109,6 +157,38 @@ impl Route<'_> {
         let mut v = vec![self.from];
         v.extend(self.steps.iter().map(|s| s.output_format()));
         v
+    }
+
+    /// Opciones declaradas por los pasos de la ruta, sin repetir claves.
+    pub fn option_specs(&self) -> Vec<OptionSpec> {
+        let mut v: Vec<OptionSpec> = Vec::new();
+        for s in self.steps.iter().flat_map(|c| c.options()) {
+            if !v.iter().any(|o| o.key == s.key) {
+                v.push(*s);
+            }
+        }
+        v
+    }
+
+    /// Valida las opciones declaradas que esta ruta entiende (error si alguna es inválida).
+    pub fn validate_options(&self, opts: &Options) -> Result<()> {
+        let specs = self.option_specs();
+        for (k, v) in &opts.values {
+            if let Some(s) = specs.iter().find(|s| s.key == k) {
+                s.validate(v)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Avisos para las opciones fijadas que esta ruta no usa: no se ignoran en silencio.
+    pub fn inapplicable_options(&self, opts: &Options) -> Vec<String> {
+        let specs = self.option_specs();
+        opts.values
+            .keys()
+            .filter(|k| !specs.iter().any(|s| s.key == k.as_str()))
+            .map(|k| format!("la opción «{k}» no se aplica a esta conversión y se ignora"))
+            .collect()
     }
 
     /// Avisos de pérdida de cada paso, para mostrar antes de convertir.
