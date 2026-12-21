@@ -1,0 +1,13 @@
+[package]
+name = "onwc-core"
+description = "Núcleo de conversión de OwnConv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+encoding_rs = "0.8"
+
+[lints]
+workspace = true
