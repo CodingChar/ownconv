@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=OwnConv
+GenericName=Conversor de archivos
+Comment=Convierte documentos, hojas, audio, imágenes y texto sin salir de su equipo
+Exec=onwc-gui %F
+Icon=document-save-as
+Terminal=false
+Categories=Utility;
+MimeType=text/plain;text/markdown;text/html;text/csv;text/tab-separated-values;application/json;application/rtf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.oasis.opendocument.text;application/msword;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel;application/vnd.oasis.opendocument.spreadsheet;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/vnd.ms-powerpoint;application/vnd.oasis.opendocument.presentation;application/pdf;audio/x-wav;audio/flac;audio/x-aiff;audio/mpeg;audio/ogg;audio/aac;audio/mp4;video/mp4;video/quicktime;video/x-matroska;video/webm;image/png;image/jpeg;image/gif;image/bmp;image/tiff;image/webp;application/x-subrip;text/vtt;
+Keywords=convertir;conversor;pdf;docx;csv;flac;

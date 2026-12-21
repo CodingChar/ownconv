@@ -68,6 +68,12 @@ mediante `reg.exe` (en Windows 11 aparece en «Mostrar más opciones»). La entr
 `onwc-gui` con el archivo ya cargado. El código de Windows solo está probado como generación
 de texto; no se ha podido ejecutar en una máquina Windows.
 
+## Instalación en Linux
+
+`scripts/package.sh` genera `dist/onwc-<versión>-linux-<arquitectura>.tar.gz` con `onwc`, `onwc-gui`,
+una entrada de escritorio y `install.sh` / `uninstall.sh` (instalan en `~/.local`, sin administrador).
+Binarios de release medidos: `onwc` ≈ 7 MB, `onwc-gui` ≈ 12 MB.
+
 ## Estructura
 
 - `onwc-core`: formatos, errores, registro y grafo de conversiones, tubería de ejecución.
