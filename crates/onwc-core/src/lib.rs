@@ -1,5 +1,6 @@
 //! Núcleo de OwnConv: formatos, errores, registro de conversiones y
 //! tubería de ejecución. Independiente de la interfaz (CLI, GUI, shell).
+pub mod archive;
 pub mod convert;
 pub mod error;
 pub mod format;

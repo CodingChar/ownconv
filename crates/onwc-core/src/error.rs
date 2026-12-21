@@ -16,6 +16,16 @@ pub enum Error {
     NeedsOcr,
     /// El archivo de salida ya existe y no se pidió reemplazarlo.
     Exists(PathBuf),
+    /// Una entrada de un archivo comprimido se rechazó por seguridad (ruta que sale del destino,
+    /// enlace peligroso, bomba de compresión…). No se escribió nada fuera del destino.
+    Unsafe {
+        entry: String,
+        why: String,
+    },
+    /// Falta la contraseña de un archivo cifrado, o es incorrecta.
+    Password(String),
+    /// La operación se canceló a petición del usuario.
+    Cancelled,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -35,6 +45,11 @@ impl fmt::Display for Error {
                 "el PDF no contiene texto seleccionable (parece un escaneo); hace falta OCR, que aún no está disponible"
             ),
             Self::Exists(p) => write!(f, "{}: ya existe", p.display()),
+            Self::Unsafe { entry, why } => {
+                write!(f, "entrada «{entry}» rechazada por seguridad: {why}")
+            }
+            Self::Password(m) => write!(f, "{m}"),
+            Self::Cancelled => write!(f, "operación cancelada"),
         }
     }
 }
