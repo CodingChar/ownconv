@@ -26,6 +26,10 @@ pub enum Format {
     Mp3,
     Ogg,
     Aac,
+    Mp4,
+    Mov,
+    Mkv,
+    Webm,
     Srt,
     Vtt,
     Ass,
@@ -54,6 +58,10 @@ impl Format {
         Format::Mp3,
         Format::Ogg,
         Format::Aac,
+        Format::Mp4,
+        Format::Mov,
+        Format::Mkv,
+        Format::Webm,
         Format::Srt,
         Format::Vtt,
         Format::Ass,
@@ -82,6 +90,10 @@ impl Format {
             Self::Mp3 => "MP3",
             Self::Ogg => "OGG",
             Self::Aac => "AAC",
+            Self::Mp4 => "MP4",
+            Self::Mov => "MOV",
+            Self::Mkv => "MKV",
+            Self::Webm => "WebM",
             Self::Srt => "SRT",
             Self::Vtt => "VTT",
             Self::Ass => "ASS",
@@ -112,6 +124,10 @@ impl Format {
             Self::Mp3 => &["mp3"],
             Self::Ogg => &["ogg", "oga"],
             Self::Aac => &["aac", "m4a"],
+            Self::Mp4 => &["mp4", "m4v"],
+            Self::Mov => &["mov", "qt"],
+            Self::Mkv => &["mkv", "mka"],
+            Self::Webm => &["webm"],
             Self::Srt => &["srt"],
             Self::Vtt => &["vtt"],
             Self::Ass => &["ass", "ssa"],
@@ -136,6 +152,10 @@ impl Format {
                 | Self::Mp3
                 | Self::Ogg
                 | Self::Aac
+                | Self::Mp4
+                | Self::Mov
+                | Self::Mkv
+                | Self::Webm
         )
     }
 

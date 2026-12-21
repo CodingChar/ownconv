@@ -1,4 +1,4 @@
-//! Audio: decodifica WAV, FLAC, AIFF, MP3, OGG Vorbis, AAC y ALAC, y escribe WAV, FLAC y AIFF.
+//! Audio (y extracción del audio de video MP4/MOV/MKV/WebM): decodifica WAV, FLAC, AIFF, MP3, OGG Vorbis, AAC y ALAC, y escribe WAV, FLAC y AIFF.
 //! Los formatos con pérdida (MP3, AAC, OGG, Opus, WMA) solo se leen: no existe un codificador
 //! en Rust puro con calidad suficiente, y se prefiere no ofrecer una conversión mala.
 //!
@@ -235,7 +235,9 @@ impl Converter for AudioConv {
         self.to
     }
     fn loss(&self) -> Loss {
-        if lossy_source(self.from) {
+        if matches!(self.from, Format::Mp4 | Format::Mov | Format::Mkv | Format::Webm) {
+            Loss::Possible("se extrae solo la primera pista de audio; el video se descarta y el audio, si tenía pérdida, no la recupera")
+        } else if lossy_source(self.from) {
             Loss::Possible("el original ya tenía pérdida de calidad: el resultado no la recupera y ocupa mucho más")
         } else {
             Loss::None
@@ -268,7 +270,7 @@ impl Converter for AudioConv {
 
 pub fn register_all(r: &mut Registry) {
     use Format::*;
-    for from in [Wav, Flac, Aiff, Mp3, Ogg, Aac] {
+    for from in [Wav, Flac, Aiff, Mp3, Ogg, Aac, Mp4, Mov, Mkv, Webm] {
         for to in [Wav, Flac, Aiff] {
             if from != to {
                 r.register(AudioConv { from, to });
