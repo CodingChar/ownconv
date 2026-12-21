@@ -83,6 +83,12 @@ de texto; no se ha podido ejecutar en una máquina Windows.
 una entrada de escritorio y `install.sh` / `uninstall.sh` (instalan en `~/.local`, sin administrador).
 Binarios de release medidos: `onwc` ≈ 7 MB, `onwc-gui` ≈ 12 MB.
 
+## Instalación en Windows
+
+`scripts/package.ps1` genera un `.zip` con los dos ejecutables y `instalar.ps1`, que copia todo a
+`%LOCALAPPDATA%\OwnConv`, añade la carpeta al `PATH` del usuario y registra el menú contextual. Ni el script
+ni el registro se han podido ejecutar en Windows durante el desarrollo (solo se prueba el texto que generan).
+
 ## Estructura
 
 - `onwc-core`: formatos, errores, registro y grafo de conversiones, tubería de ejecución.
