@@ -147,10 +147,14 @@ explorador). Cada archivo tiene su propia casilla y su propio desplegable de for
 solo una parte de la lista y cada uno a un formato distinto:
 
 - Casilla o clic en el nombre para seleccionar; Ctrl + clic suma o quita, Mayús + clic marca un rango y
-  Ctrl+A marca todo. «Formato de la selección» cambia el destino de todos los marcados a la vez.
+  Ctrl+A marca todo. «Aplicar a selección» cambia el formato de todos los marcados a la vez.
 - «Convertir selección» procesa solo los marcados; «Convertir todo», la lista entera. Los archivos de formato
   desconocido se omiten y se avisa, sin bloquear a los demás.
-- Clic derecho sobre un archivo (se aplica a toda la selección si está marcado): convertir, convertir a otro
+- «Guardar en» muestra dónde se guardarán los resultados. Con «Cambiar…» se elige una carpeta para toda la
+  lista y con «Restablecer» se vuelve a guardar junto a cada original. En «Opciones…» se controla el reemplazo
+  de archivos, la contraseña de los comprimidos, la codificación y los saltos de línea.
+- El botón «…» de cada fila y el clic derecho abren el menú del archivo. Si está marcado, las acciones se
+  aplican a la selección. Desde ahí se puede convertir, convertir a otro
   formato, abrir, **abrir la carpeta del original o del resultado** (el explorador deja el archivo seleccionado),
   copiar, cortar, pegar, copiar la ruta, renombrar, propiedades, quitar de la lista y eliminar del disco
   (con confirmación; es definitivo).
@@ -159,14 +163,15 @@ solo una parte de la lista y cada uno a un formato distinto:
   convertir a DOCX: …» en rojo, con una sugerencia cuando se sabe (un PDF escaneado, o un archivo que ya existe).
   La fila lleva una franja de color y el intento se numera si se repite. Al cambiar el formato de un archivo, su
   resultado anterior se borra: el nuevo intento empieza limpio. Abajo hay una barra de avance durante la tanda y,
-  al terminar, un resumen con el color del resultado; el título de la ventana también lo refleja.
+  al terminar, un resumen con el color del resultado. El total de conversiones incluye las que tienen avisos.
+  «Reintentar fallidos» procesa solo los archivos con error de la última tanda.
 - Un PDF escaneado (sin texto) falla con cualquier formato de salida, y la interfaz lo explica: hace falta OCR, que
   aún no existe.
 - **Archivos comprimidos y carpetas** van en la misma lista. Un ZIP, 7z, TAR o TAR.GZ… ofrece «Extraer» (a una
   carpeta junto al archivo, o a la carpeta de salida elegida) y convertirse a otro contenedor; una carpeta
-  (botón «Comprimir carpeta…» o arrastrada) se comprime a ZIP, 7z, TAR.GZ, TAR.XZ, TAR.ZST, TAR.BZ2 o TAR; una
+  (botón «Añadir carpeta…» o arrastrada) se comprime a ZIP, 7z, TAR.GZ, TAR.XZ, TAR.ZST, TAR.BZ2 o TAR; una
   capa suelta como `notas.csv.gz` se descomprime o se convierte lo de dentro. Para archivos protegidos, y para
-  cifrar los ZIP y 7z que se creen, escriba la contraseña en Opciones («Contraseña de archivos»; no se guarda).
+  cifrar los ZIP y 7z que se creen, escriba la contraseña en «Opciones…» bajo «Archivos comprimidos». No se guarda en disco.
   «Cancelar» detiene también un archivo grande a medias, sin dejar restos.
 - Copiar deja los archivos en el portapapeles del sistema para pegarlos en el explorador. Cortar los saca de la
   lista y los deja en el portapapeles, pero no mueve ni borra nada del disco. Renombrar nunca pisa un archivo
