@@ -293,7 +293,10 @@ impl App {
             }
             Action::PickFiles => self.pick_files(),
             Action::PickFolder => self.pick_folder_to_pack(),
-            Action::Clear => self.m.clear(),
+            Action::Clear => {
+                self.m.clear();
+                self.notice.clear();
+            }
         }
     }
 
@@ -477,7 +480,7 @@ impl App {
 
     /// Atajos de teclado de la lista. Solo cuando ningún campo de texto tiene el foco.
     fn shortcuts(&mut self, ctx: &egui::Context) -> Option<Action> {
-        if self.dialog.is_some() || ctx.egui_wants_keyboard_input() {
+        if self.show_options || self.dialog.is_some() || ctx.egui_wants_keyboard_input() {
             return None;
         }
         let sel = self.m.selected_indices();
@@ -618,6 +621,162 @@ impl App {
         act
     }
 
+    fn empty(&self, ui: &mut egui::Ui, ev: &mut Events) {
+        let hover = ui.input(|i| !i.raw.hovered_files.is_empty());
+        let rect = ui.max_rect().shrink(12.0);
+        let edge = if hover {
+            BLUE
+        } else {
+            ui.visuals().widgets.noninteractive.bg_stroke.color
+        };
+        ui.painter().rect_stroke(
+            rect,
+            10.0,
+            egui::Stroke::new(1.5, edge),
+            egui::StrokeKind::Inside,
+        );
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() * 0.5 - 105.0).max(16.0));
+            let (r, _) = ui.allocate_exact_size(egui::vec2(72.0, 64.0), egui::Sense::hover());
+            let pt = |x, y| r.left_top() + egui::vec2(x, y);
+            let stroke = egui::Stroke::new(3.0, BLUE);
+            ui.painter().line(
+                vec![pt(7., 39.), pt(7., 54.), pt(65., 54.), pt(65., 39.)],
+                stroke,
+            );
+            ui.painter()
+                .line_segment([pt(36., 5.), pt(36., 40.)], stroke);
+            ui.painter()
+                .line(vec![pt(22., 26.), pt(36., 40.), pt(50., 26.)], stroke);
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(if hover {
+                    "Suelte para añadir"
+                } else {
+                    "Arrastre archivos o carpetas aquí"
+                })
+                .size(21.)
+                .strong(),
+            );
+            ui.label("Elija el formato de salida para cada archivo o para toda la selección.");
+            ui.add_space(18.);
+            ui.horizontal(|ui| {
+                ui.add_space((ui.available_width() / 2. - 168.).max(0.));
+                if ui.add(primary("Añadir archivos…")).clicked() {
+                    ev.action = Some(Action::PickFiles);
+                }
+                if ui
+                    .button("Añadir carpeta…")
+                    .on_hover_text("Comprimir una carpeta")
+                    .clicked()
+                {
+                    ev.action = Some(Action::PickFolder);
+                }
+                if ui.button("Pegar").on_hover_text("Ctrl+V").clicked() {
+                    ev.action = Some(Action::Paste);
+                }
+            });
+            if !self.notice.is_empty() {
+                ui.label(&self.notice);
+            }
+        });
+    }
+
+    fn feedback(&mut self, ui: &mut egui::Ui, ev: &mut Events) {
+        let unknown = self.m.unknown_files();
+        if unknown > 0 {
+            ui.label(format!("Se omiten {unknown} por formato desconocido."));
+        }
+        if !self.notice.is_empty() {
+            ui.horizontal(|ui| {
+                if ui.small_button("Cerrar").clicked() {
+                    self.notice.clear();
+                }
+                ui.add(egui::Label::new(&self.notice).truncate())
+                    .on_hover_text(&self.notice);
+            });
+        }
+        if self.m.is_running() {
+            return;
+        }
+        if let Some(p) = self.m.progress() {
+            let color = if p.failed > 0 {
+                RED
+            } else if p.warned + p.cancelled > 0 {
+                AMBER
+            } else {
+                GREEN
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(ink(ui, color), self.m.summary());
+                if p.failed > 0 && ui.button("Reintentar fallidos").clicked() {
+                    ev.action = Some(Action::Convert(self.m.failed_indices()));
+                }
+                if ui.small_button("Ocultar").clicked() {
+                    self.m.dismiss_summary();
+                }
+            });
+        }
+    }
+
+    fn options_dialog(&mut self, ctx: &egui::Context) {
+        let modal=egui::Modal::new(egui::Id::unique("opciones")).show(ctx,|ui|{
+            ui.set_width(410.);
+            ui.heading("Opciones de conversión");
+            ui.separator();
+                    ui.checkbox(&mut self.m.overwrite, "Reemplazar archivos existentes");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Contraseña de archivos:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.m.archive_password)
+                                .password(true)
+                                .desired_width(160.0),
+                        )
+                        .on_hover_text(
+                            "Sirve para abrir archivos comprimidos protegidos y para cifrar los ZIP y 7z que se creen. No se guarda.",
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Texto de entrada");
+                        egui::ComboBox::from_id_salt("cod-in")
+                            .selected_text(self.m.from_encoding.clone())
+                            .show_ui(ui, |ui| {
+                                for e in ENCODINGS {
+                                    ui.selectable_value(
+                                        &mut self.m.from_encoding,
+                                        e.to_string(),
+                                        *e,
+                                    );
+                                }
+                            });
+                        ui.label("salida:");
+                        egui::ComboBox::from_id_salt("cod-out")
+                            .selected_text(self.m.to_encoding.clone())
+                            .show_ui(ui, |ui| {
+                                for e in ENCODINGS {
+                                    ui.selectable_value(&mut self.m.to_encoding, e.to_string(), *e);
+                                }
+                            });
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Saltos de línea:");
+                        ui.selectable_value(&mut self.m.eol, None, "conservar");
+                        ui.selectable_value(&mut self.m.eol, Some(LineEnding::Lf), "LF (Linux)");
+                        ui.selectable_value(
+                            &mut self.m.eol,
+                            Some(LineEnding::Crlf),
+                            "CRLF (Windows)",
+                        );
+                    });
+
+            ui.separator();
+            if ui.add(primary("Listo")).clicked(){ui.close();}
+        });
+        if modal.should_close() {
+            self.show_options = false;
+        }
+    }
+
     fn row(&self, ui: &mut egui::Ui, i: usize, ev: &mut Events) {
         let it = &self.m.items[i];
         let busy = self.m.is_running();
@@ -739,6 +898,24 @@ impl App {
     }
 }
 
+fn primary(text: impl Into<String>) -> egui::Button<'static> {
+    egui::Button::new(
+        egui::RichText::new(text.into())
+            .color(egui::Color32::WHITE)
+            .strong(),
+    )
+    .min_size(egui::vec2(142., 34.))
+    .fill(BLUE.gamma_multiply(0.82))
+}
+
+fn ink(ui: &egui::Ui, color: egui::Color32) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        color.lerp_to_gamma(egui::Color32::WHITE, 0.38)
+    } else {
+        color.gamma_multiply(0.78)
+    }
+}
+
 fn format_size(n: u64) -> String {
     const U: [&str; 4] = ["B", "KB", "MB", "GB"];
     let mut v = n as f64;
@@ -852,7 +1029,7 @@ impl eframe::App for App {
                 .map(|f| f.path().to_path_buf())
                 .collect()
         });
-        if !dropped.is_empty() {
+        if !dropped.is_empty() && !self.show_options && self.dialog.is_none() {
             let n = self.m.add(dropped);
             self.notice = format!("Añadidos {n} archivo(s).");
         }
@@ -863,6 +1040,7 @@ impl eframe::App for App {
         }
         if !ctx.egui_wants_keyboard_input()
             && self.dialog.is_none()
+            && !self.show_options
             && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A))
         {
             ev.select_all = Some(true);
@@ -871,251 +1049,178 @@ impl eframe::App for App {
         let sel = self.m.selected_indices();
         let all = self.m.all_indices();
 
-        egui::Panel::bottom("controles").show(ui, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label("Formato de la selección:");
-                let common = self.m.common_targets(&sel);
-                let shared = self.m.shared_target(&sel);
-                let current = match (sel.is_empty(), shared) {
-                    (true, _) => "—".to_string(),
-                    (_, Some(t)) => t.name().to_string(),
-                    _ => "(varios)".to_string(),
-                };
-                ui.add_enabled_ui(!busy && !common.is_empty(), |ui| {
-                    egui::ComboBox::from_id_salt("destino-seleccion")
-                        .selected_text(current)
-                        .show_ui(ui, |ui| {
-                            for t in &common {
-                                if ui.selectable_label(shared == Some(*t), t.name()).clicked() {
-                                    ev.sel_target = Some(*t);
-                                }
+        ui.spacing_mut().interact_size.y = 28.0;
+        if !all.is_empty() {
+            egui::Panel::bottom("controles").show(ui, |ui| {
+                ui.add_space(6.0);
+                self.feedback(ui, &mut ev);
+                ui.horizontal(|ui| {
+                    ui.strong("Guardar en");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_enabled_ui(!busy, |ui| {
+                            if ui.button("Cambiar…").clicked() {
+                                self.pick_dir();
+                            }
+                            if self.m.out_dir.is_some()
+                                && ui
+                                    .button("Restablecer")
+                                    .on_hover_text("Guardar junto a cada original")
+                                    .clicked()
+                            {
+                                self.m.out_dir = None;
                             }
                         });
-                })
-                .response
-                .on_hover_text("Cambia el formato de todos los archivos marcados");
-                ui.toggle_value(&mut self.show_options, "Opciones");
-            });
-            ui.horizontal(|ui| {
-                let size = egui::vec2(150.0, 26.0);
-                if busy {
-                    if ui
-                        .add(egui::Button::new("Cancelar").min_size(size))
-                        .clicked()
-                    {
-                        self.m.cancel();
-                    }
-                } else {
-                    if ui
-                        .add_enabled(
-                            self.m.can_start(&sel),
-                            egui::Button::new(format!("Convertir selección ({})", sel.len()))
-                                .min_size(size),
-                        )
-                        .clicked()
-                    {
-                        ev.action = Some(Action::Convert(sel.clone()));
-                    }
-                    if ui
-                        .add_enabled(
-                            self.m.can_start(&all),
-                            egui::Button::new(format!("Convertir todo ({})", all.len()))
-                                .min_size(size),
-                        )
-                        .clicked()
-                    {
-                        ev.action = Some(Action::Convert(all.clone()));
-                    }
-                }
-            });
-            if self.show_options {
-                ui.separator();
-                ui.add_enabled_ui(!busy, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Carpeta de salida:");
-                        let t = self
-                            .m
-                            .out_dir
-                            .as_ref()
-                            .map_or("junto al original".to_string(), |d| d.display().to_string());
-                        ui.label(t);
-                        if ui.button("Elegir…").clicked() {
-                            self.pick_dir();
-                        }
-                        if self.m.out_dir.is_some() && ui.button("Quitar").clicked() {
-                            self.m.out_dir = None;
-                        }
-                    });
-                    ui.checkbox(&mut self.m.overwrite, "Reemplazar archivos existentes");
-                    ui.horizontal(|ui| {
-                        ui.label("Contraseña de archivos:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.m.archive_password)
-                                .password(true)
-                                .desired_width(160.0),
-                        )
-                        .on_hover_text(
-                            "Sirve para abrir archivos comprimidos protegidos y para cifrar los ZIP y 7z que se creen. No se guarda.",
+                        let path = self.m.out_dir.as_ref().map_or_else(
+                            || "Junto a cada original".to_string(),
+                            |p| p.display().to_string(),
                         );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Codificación de texto, entrada:");
-                        egui::ComboBox::from_id_salt("cod-in")
-                            .selected_text(self.m.from_encoding.clone())
-                            .show_ui(ui, |ui| {
-                                for e in ENCODINGS {
-                                    ui.selectable_value(
-                                        &mut self.m.from_encoding,
-                                        e.to_string(),
-                                        *e,
-                                    );
-                                }
-                            });
-                        ui.label("salida:");
-                        egui::ComboBox::from_id_salt("cod-out")
-                            .selected_text(self.m.to_encoding.clone())
-                            .show_ui(ui, |ui| {
-                                for e in ENCODINGS {
-                                    ui.selectable_value(&mut self.m.to_encoding, e.to_string(), *e);
-                                }
-                            });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Saltos de línea:");
-                        ui.selectable_value(&mut self.m.eol, None, "conservar");
-                        ui.selectable_value(&mut self.m.eol, Some(LineEnding::Lf), "LF (Linux)");
-                        ui.selectable_value(
-                            &mut self.m.eol,
-                            Some(LineEnding::Crlf),
-                            "CRLF (Windows)",
-                        );
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(&path).truncate())
+                                .on_hover_text(&path);
+                        });
                     });
                 });
-            }
-            let unknown = self.m.unknown_files();
-            if unknown > 0 {
-                ui.colored_label(
-                    egui::Color32::from_rgb(190, 50, 50),
-                    format!("{unknown} archivo(s) de formato desconocido: se omiten al convertir."),
-                );
-            }
-            if let Some(p) = self.m.progress() {
-                if busy {
-                    let frac = p.finished as f32 / p.total.max(1) as f32;
-                    let actual = (p.finished + 1).min(p.total);
-                    ui.add(
-                        egui::ProgressBar::new(frac)
-                            .animate(true)
-                            .text(format!("Convirtiendo {actual} de {}…", p.total)),
-                    );
-                } else if p.finished > 0 {
-                    // Resultado de la última tanda, con el color de lo que pasó.
-                    let (color, titulo) = if p.failed == 0 && p.cancelled == 0 && p.warned == 0 {
-                        (GREEN, "Listo")
-                    } else if p.ok + p.warned == 0 && p.failed > 0 {
-                        (RED, "No se pudo convertir")
-                    } else if p.failed > 0 {
-                        (RED, "Terminó con errores")
-                    } else if p.cancelled > 0 {
-                        (egui::Color32::GRAY, "Cancelado")
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let options = if self.m.overwrite {
+                        "Opciones · Reemplazar activo"
                     } else {
-                        (AMBER, "Listo, con avisos")
+                        "Opciones…"
                     };
-                    let mut dismiss = false;
-                    egui::Frame::new()
-                        .fill(color.gamma_multiply(0.16))
-                        .stroke(egui::Stroke::new(1.0, color))
-                        .corner_radius(4)
-                        .inner_margin(egui::Margin::symmetric(8, 5))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(format!("{titulo}: {}", self.m.summary()))
-                                        .color(color)
-                                        .strong(),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        dismiss = ui
-                                            .small_button("Ocultar")
-                                            .on_hover_text("Oculta este resumen; el estado de cada archivo se conserva")
-                                            .clicked();
-                                    },
-                                );
-                            });
-                            if p.failed > 0 {
-                                ui.label(
-                                    egui::RichText::new("El detalle de cada error está en rojo bajo el archivo.")
-                                        .small()
-                                        .weak(),
+                    if ui.add_enabled(!busy, egui::Button::new(options)).clicked() {
+                        self.show_options = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if busy {
+                            if ui.button("Cancelar").clicked() {
+                                self.m.cancel();
+                            }
+                            if let Some(p) = self.m.progress() {
+                                ui.add(
+                                    egui::ProgressBar::new(
+                                        p.finished as f32 / p.total.max(1) as f32,
+                                    )
+                                    .text(format!("{} de {} completados", p.finished, p.total)),
                                 );
                             }
-                        });
-                    if dismiss {
-                        self.m.dismiss_summary();
-                    }
-                }
-            }
-            if !self.notice.is_empty() {
-                ui.label(egui::RichText::new(&self.notice).weak());
-            }
-            ui.add_space(4.0);
-        });
-
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(!busy, egui::Button::new("Añadir archivos…"))
-                    .clicked()
-                {
-                    ev.action = Some(Action::PickFiles);
-                }
-                if ui
-                    .add_enabled(!busy, egui::Button::new("Comprimir carpeta…"))
-                    .on_hover_text("Añade una carpeta para comprimirla a ZIP, 7z o TAR")
-                    .clicked()
-                {
-                    ev.action = Some(Action::PickFolder);
-                }
-                if ui
-                    .add(egui::Button::new("Pegar"))
-                    .on_hover_text("Añade los archivos copiados en el explorador (Ctrl+V)")
-                    .clicked()
-                {
-                    ev.action = Some(Action::Paste);
-                }
-                if ui
-                    .add_enabled(
-                        !busy && !self.m.items.is_empty(),
-                        egui::Button::new("Vaciar"),
-                    )
-                    .clicked()
-                {
-                    ev.action = Some(Action::Clear);
-                }
-                if !self.m.items.is_empty() {
-                    let mut all_sel = self.m.all_selected();
-                    if ui.checkbox(&mut all_sel, "Seleccionar todo").changed() {
-                        ev.select_all = Some(all_sel);
-                    }
-                }
-            });
-            ui.separator();
-            if self.m.items.is_empty() {
-                ui.centered_and_justified(|ui| {
-                    ui.label(
-                        egui::RichText::new(
-                            "Arrastre aquí los archivos,\nuse «Añadir archivos…» o «Pegar»",
-                        )
-                        .size(18.0)
-                        .weak(),
-                    );
+                            return;
+                        }
+                        let selected = !sel.is_empty() && sel.len() < all.len();
+                        let scope = if selected { &sel } else { &all };
+                        let count = self.m.convertible(scope);
+                        let verb = if scope
+                            .iter()
+                            .all(|&i| self.m.items[i].target == Some(Target::Extract))
+                        {
+                            "Extraer"
+                        } else if scope
+                            .iter()
+                            .all(|&i| matches!(self.m.items[i].target, Some(Target::Archive(_))))
+                        {
+                            "Comprimir"
+                        } else {
+                            "Convertir"
+                        };
+                        let label = if selected {
+                            format!("{verb} selección ({count})")
+                        } else if all.len() == 1 {
+                            verb.to_string()
+                        } else {
+                            format!("{verb} todo ({count})")
+                        };
+                        if ui
+                            .add_enabled(self.m.can_start(scope), primary(label))
+                            .clicked()
+                        {
+                            ev.action = Some(Action::Convert(scope.clone()));
+                        }
+                        if selected
+                            && ui
+                                .add_enabled(
+                                    self.m.can_start(&all),
+                                    egui::Button::new("Convertir todo"),
+                                )
+                                .clicked()
+                        {
+                            ev.action = Some(Action::Convert(all.clone()));
+                        }
+                    });
                 });
+                ui.add_space(7.0);
+            });
+        }
+        egui::CentralPanel::default().show(ui, |ui| {
+            if all.is_empty() {
+                self.empty(ui, &mut ev);
                 return;
             }
+            ui.horizontal_wrapped(|ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    if ui.button("+  Añadir archivos…").clicked() {
+                        ev.action = Some(Action::PickFiles);
+                    }
+                    if ui
+                        .button("Añadir carpeta…")
+                        .on_hover_text("Comprimir una carpeta")
+                        .clicked()
+                    {
+                        ev.action = Some(Action::PickFolder);
+                    }
+                    if ui.button("Pegar").on_hover_text("Ctrl+V").clicked() {
+                        ev.action = Some(Action::Paste);
+                    }
+                    if ui
+                        .button("Vaciar lista")
+                        .on_hover_text("Conserva los archivos en disco")
+                        .clicked()
+                    {
+                        ev.action = Some(Action::Clear);
+                    }
+                });
+            });
+            ui.add_space(7.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                let mut checked = self.m.all_selected();
+                let label = if sel.is_empty() {
+                    format!("Seleccionar todo ({})", all.len())
+                } else {
+                    format!("{} de {} en selección", sel.len(), all.len())
+                };
+                let partial = !checked && !sel.is_empty();
+                if ui
+                    .add(egui::Checkbox::new(&mut checked, label).indeterminate(partial))
+                    .changed()
+                {
+                    ev.select_all = Some(checked);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(12.0);
+                    if sel.is_empty() || busy {
+                        ui.strong("Formato de salida");
+                        return;
+                    }
+                    let common = self.m.common_targets(&sel);
+                    if common.is_empty() {
+                        ui.weak("Sin formato común");
+                        return;
+                    }
+                    let shared = self.m.shared_target(&sel);
+                    egui::ComboBox::from_id_salt("destino-seleccion")
+                        .width(108.0)
+                        .selected_text(shared.map_or("Varios", Target::name))
+                        .show_ui(ui, |ui| {
+                            for t in common {
+                                if ui.selectable_label(Some(t) == shared, t.name()).clicked() {
+                                    ev.sel_target = Some(t);
+                                }
+                            }
+                        });
+                    ui.label("Aplicar a selección");
+                });
+            });
+            ui.separator();
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -1124,6 +1229,9 @@ impl eframe::App for App {
                     }
                 });
         });
+        if self.show_options {
+            self.options_dialog(&ctx);
+        }
 
         // ---- se aplican los cambios pedidos
         if let Some((i, mods)) = ev.click {
@@ -1191,8 +1299,8 @@ fn main() -> eframe::Result {
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([640.0, 440.0])
-            .with_min_inner_size([480.0, 300.0])
+            .with_inner_size([800.0, 540.0])
+            .with_min_inner_size([560.0, 360.0])
             .with_title("OwnConv")
             .with_app_id("onwc"),
         // Ctrl+C/X/V los gestiona la aplicación: con archivos en el portapapeles egui no

@@ -759,7 +759,19 @@ impl Model {
         Some(p)
     }
 
-    /// Oculta el resumen de la última tanda (no toca el estado de cada archivo).
+    pub fn failed_indices(&self) -> Vec<usize> {
+        self.last_run
+            .iter()
+            .copied()
+            .filter(|&i| {
+                matches!(
+                    self.items.get(i).map(|item| &item.status),
+                    Some(Status::Failed(_))
+                )
+            })
+            .collect()
+    }
+
     pub fn dismiss_summary(&mut self) {
         if !self.is_running() {
             self.last_run.clear();
@@ -774,6 +786,9 @@ impl Model {
         let mut parts = Vec::new();
         if p.ok + p.warned > 0 || (p.failed == 0 && p.cancelled == 0) {
             parts.push(format!("{} convertido(s)", p.ok + p.warned));
+        }
+        if p.warned > 0 {
+            parts.push(format!("{} con avisos", p.warned));
         }
         if p.failed > 0 {
             parts.push(format!("{} con error", p.failed));
