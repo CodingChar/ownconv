@@ -785,16 +785,33 @@ impl Model {
         };
         let mut parts = Vec::new();
         if p.ok + p.warned > 0 || (p.failed == 0 && p.cancelled == 0) {
-            parts.push(format!("{} convertido(s)", p.ok + p.warned));
-        }
-        if p.warned > 0 {
-            parts.push(format!("{} con avisos", p.warned));
+            let count = p.ok + p.warned;
+            let mut converted = format!(
+                "{count} {}",
+                if count == 1 {
+                    "convertido"
+                } else {
+                    "convertidos"
+                }
+            );
+            if p.warned > 0 {
+                converted.push_str(&format!(" ({} con avisos)", p.warned));
+            }
+            parts.push(converted);
         }
         if p.failed > 0 {
             parts.push(format!("{} con error", p.failed));
         }
         if p.cancelled > 0 {
-            parts.push(format!("{} cancelado(s)", p.cancelled));
+            parts.push(format!(
+                "{} {}",
+                p.cancelled,
+                if p.cancelled == 1 {
+                    "cancelado"
+                } else {
+                    "cancelados"
+                }
+            ));
         }
         if p.finished == 0 {
             return String::new();
@@ -883,7 +900,12 @@ mod tests {
         );
         assert!(done(&m, 2), "{:?}", m.items[2].status);
         assert!(d.join("libre.html").exists() && !d.join("x.html").exists());
-        assert_eq!(m.summary(), "1 convertido(s), 2 con error");
+        assert_eq!(m.summary(), "1 convertido, 2 con error");
+        assert_eq!(m.failed_indices(), vec![0, 1]);
+        m.start(&m.failed_indices());
+        wait(&mut m);
+        assert_eq!(m.items[2].tries, 1);
+        assert_eq!(m.summary(), "2 con error");
         fs::remove_dir_all(d).unwrap();
     }
 
@@ -956,7 +978,7 @@ mod tests {
         assert!(done(&m, 0) && done(&m, 2));
         assert!(matches!(&m.items[1].status, Status::Failed(f) if f.message.contains("ya existe")));
         assert!(d.join("a.docx").exists() && d.join("c.xlsx").exists());
-        assert_eq!(m.summary(), "2 convertido(s), 1 con error");
+        assert_eq!(m.summary(), "2 convertidos (1 con avisos), 1 con error");
         fs::remove_dir_all(d).unwrap();
     }
 
@@ -1266,12 +1288,12 @@ mod tests {
         m.set_target(&[0], Format::Docx);
         m.start(&[0]);
         wait(&mut m);
-        assert_eq!(m.summary(), "1 convertido(s)");
+        assert_eq!(m.summary(), "1 convertido (1 con avisos)");
         // Una tanda nueva con otro archivo no arrastra el resultado de la anterior.
         m.set_target(&[1], Format::Pdf);
         m.start(&[1]);
         wait(&mut m);
-        assert_eq!(m.summary(), "1 convertido(s)");
+        assert_eq!(m.summary(), "1 convertido (1 con avisos)");
         assert_eq!(m.progress().unwrap().total, 1);
         m.dismiss_summary();
         assert_eq!(m.summary(), "");

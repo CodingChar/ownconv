@@ -89,7 +89,7 @@ impl App {
             .pick_files()
         {
             let n = self.m.add(f);
-            self.notice = format!("Añadidos {n} archivo(s).");
+            self.notice = added_notice(n);
         }
     }
 
@@ -181,7 +181,7 @@ impl App {
         }
         match self.clip.copy_files(&paths) {
             Ok(()) => {
-                self.notice = format!("{} archivo(s) copiado(s) al portapapeles.", paths.len());
+                self.notice = format!("En el portapapeles: {}", file_count(paths.len()));
                 true
             }
             Err(e) => {
@@ -240,8 +240,8 @@ impl App {
                     // el archivo del disco no se mueve ni se borra.
                     self.m.remove_many(&idx);
                     self.notice = format!(
-                        "{} archivo(s) cortado(s) de la lista y copiado(s) al portapapeles (siguen en su carpeta).",
-                        idx.len()
+                        "En el portapapeles: {}. Se conservan los originales en disco.",
+                        file_count(idx.len())
                     );
                 }
             }
@@ -254,7 +254,7 @@ impl App {
                     self.notice = if n == 0 {
                         "Esos archivos ya estaban en la lista (o no son archivos).".into()
                     } else {
-                        format!("Pegados {n} archivo(s).")
+                        added_notice(n)
                     };
                 }
                 Err(e) => self.notice = e,
@@ -508,6 +508,9 @@ impl App {
     /// Menú del clic derecho; `idx` son los archivos a los que se aplica.
     fn context_menu(&self, ui: &mut egui::Ui, idx: &[usize]) -> Option<Action> {
         let busy = self.m.is_running();
+        // Mantener las acciones accesibles incluso con la ventana al tamaño mínimo.
+        ui.spacing_mut().interact_size.y = 18.;
+        ui.spacing_mut().item_spacing.y = 2.;
         let n = idx.len();
         let many = n > 1;
         let mut act = None;
@@ -720,57 +723,50 @@ impl App {
     }
 
     fn options_dialog(&mut self, ctx: &egui::Context) {
-        let modal=egui::Modal::new(egui::Id::unique("opciones")).show(ctx,|ui|{
+        let modal = egui::Modal::new(egui::Id::unique("opciones")).show(ctx, |ui| {
             ui.set_width(410.);
+            ui.spacing_mut().item_spacing.y = 8.;
             ui.heading("Opciones de conversión");
             ui.separator();
-                    ui.checkbox(&mut self.m.overwrite, "Reemplazar archivos existentes");
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Contraseña de archivos:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.m.archive_password)
-                                .password(true)
-                                .desired_width(160.0),
-                        )
-                        .on_hover_text(
-                            "Sirve para abrir archivos comprimidos protegidos y para cifrar los ZIP y 7z que se creen. No se guarda.",
-                        );
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Texto de entrada");
-                        egui::ComboBox::from_id_salt("cod-in")
-                            .selected_text(self.m.from_encoding.clone())
-                            .show_ui(ui, |ui| {
-                                for e in ENCODINGS {
-                                    ui.selectable_value(
-                                        &mut self.m.from_encoding,
-                                        e.to_string(),
-                                        *e,
-                                    );
-                                }
-                            });
-                        ui.label("salida:");
-                        egui::ComboBox::from_id_salt("cod-out")
-                            .selected_text(self.m.to_encoding.clone())
-                            .show_ui(ui, |ui| {
-                                for e in ENCODINGS {
-                                    ui.selectable_value(&mut self.m.to_encoding, e.to_string(), *e);
-                                }
-                            });
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Saltos de línea:");
-                        ui.selectable_value(&mut self.m.eol, None, "conservar");
-                        ui.selectable_value(&mut self.m.eol, Some(LineEnding::Lf), "LF (Linux)");
-                        ui.selectable_value(
-                            &mut self.m.eol,
-                            Some(LineEnding::Crlf),
-                            "CRLF (Windows)",
-                        );
-                    });
-
+            ui.checkbox(&mut self.m.overwrite, "Reemplazar archivos existentes");
+            ui.strong("Archivos comprimidos");
+            ui.add(egui::TextEdit::singleline(&mut self.m.archive_password)
+                .hint_text("Contraseña opcional")
+                .password(true)
+                .desired_width(f32::INFINITY));
+            ui.label("Se usa para abrir archivos protegidos y cifrar nuevos ZIP y 7z. No se guarda en disco.");
             ui.separator();
-            if ui.add(primary("Listo")).clicked(){ui.close();}
+            ui.strong("Codificación de texto");
+            egui::Grid::new("texto").spacing([16., 8.]).show(ui, |ui| {
+                for (label, encoding) in [
+                    ("Entrada", &mut self.m.from_encoding),
+                    ("Salida", &mut self.m.to_encoding),
+                ] {
+                    ui.label(label);
+                    egui::ComboBox::from_id_salt(label)
+                        .width(180.)
+                        .selected_text(encoding.as_str())
+                        .show_ui(ui, |ui| {
+                            for e in ENCODINGS {
+                                ui.selectable_value(encoding, e.to_string(), *e);
+                            }
+                        });
+                    ui.end_row();
+                }
+                ui.label("Saltos de línea");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.m.eol, None, "Conservar");
+                    ui.selectable_value(&mut self.m.eol, Some(LineEnding::Lf), "LF (Linux)");
+                    ui.selectable_value(&mut self.m.eol, Some(LineEnding::Crlf), "CRLF (Windows)");
+                });
+                ui.end_row();
+            });
+            ui.separator();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(primary("Listo")).clicked() {
+                    ui.close();
+                }
+            });
         });
         if modal.should_close() {
             self.show_options = false;
@@ -790,7 +786,7 @@ impl App {
         let framed = egui::Frame::new()
             .fill(fill)
             .corner_radius(3)
-            .inner_margin(egui::Margin::symmetric(4, 3))
+            .inner_margin(egui::Margin::symmetric(8, 7))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 1.0;
@@ -800,10 +796,22 @@ impl App {
                         ev.check = Some(i);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.menu_button("…", |ui| {
+                            let idx = if it.selected {
+                                self.m.selected_indices()
+                            } else {
+                                vec![i]
+                            };
+                            if let Some(a) = self.context_menu(ui, &idx) {
+                                ev.action = Some(a);
+                            }
+                        })
+                        .response
+                        .on_hover_text("Más acciones");
                         let mut t = it.target;
                         ui.add_enabled_ui(!busy && !it.avail.is_empty(), |ui| {
                             egui::ComboBox::from_id_salt(("destino", i))
-                                .width(80.0)
+                                .width(108.0)
                                 .selected_text(t.map_or("—", |t| t.name()))
                                 .show_ui(ui, |ui| {
                                     for f in &it.avail {
@@ -816,36 +824,48 @@ impl App {
                                 ev.row_target = Some((i, f));
                             }
                         }
-                        ui.weak("a");
+                        let (arrow, _) =
+                            ui.allocate_exact_size(egui::vec2(15., 12.), egui::Sense::hover());
+                        let start = arrow.left_center();
+                        let tip = arrow.right_center();
+                        let pen = egui::Stroke::new(1.5, ink(ui, BLUE));
+                        ui.painter().line_segment([start, tip], pen);
+                        for y in [-4., 4.] {
+                            ui.painter()
+                                .line_segment([tip, tip + egui::vec2(-4., y)], pen);
+                        }
+                        ui.label(it.type_name());
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             let r = ui
                                 .add(
-                                    egui::Label::new(file_name(&it.path))
-                                        .truncate()
-                                        .sense(egui::Sense::click()),
+                                    egui::Label::new(
+                                        egui::RichText::new(file_name(&it.path)).strong().size(15.),
+                                    )
+                                    .truncate()
+                                    .sense(egui::Sense::click()),
                                 )
                                 .on_hover_text(it.path.display().to_string());
                             if r.clicked() {
                                 ev.click = Some((i, ui.input(|i| i.modifiers)));
                             }
                             menu_targets.push(r);
-                            ui.weak(format!("({})", it.type_name()));
                         });
                     });
                 });
                 if let Some(v) = status_view(it) {
+                    ui.spacing_mut().interact_size.y = 19.;
                     let click_row = |r: &egui::Response, ui: &egui::Ui, ev: &mut Events| {
                         if r.clicked() {
                             ev.click = Some((i, ui.input(|i| i.modifiers)));
                         }
                     };
                     ui.horizontal(|ui| {
-                        ui.add_space(26.0);
+                        ui.add_space(28.0);
                         if v.spinner {
                             ui.add(egui::Spinner::new().size(12.0));
                         }
                         let r = ui.add(
-                            egui::Label::new(egui::RichText::new(&v.text).color(v.color).small())
+                            egui::Label::new(egui::RichText::new(&v.text).color(ink(ui, v.color)))
                                 .wrap()
                                 .sense(egui::Sense::click()),
                         );
@@ -854,15 +874,11 @@ impl App {
                     });
                     for d in &v.details {
                         ui.horizontal(|ui| {
-                            ui.add_space(26.0);
+                            ui.add_space(28.0);
                             let r = ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(d)
-                                        .color(v.color.gamma_multiply(0.85))
-                                        .small(),
-                                )
-                                .wrap()
-                                .sense(egui::Sense::click()),
+                                egui::Label::new(d.as_str())
+                                    .wrap()
+                                    .sense(egui::Sense::click()),
                             );
                             click_row(&r, ui, ev);
                             menu_targets.push(r);
@@ -895,6 +911,22 @@ impl App {
                 }
             });
         }
+    }
+}
+
+fn file_count(n: usize) -> String {
+    if n == 1 {
+        "1 archivo".into()
+    } else {
+        format!("{n} archivos")
+    }
+}
+
+fn added_notice(n: usize) -> String {
+    match n {
+        0 => "No se añadieron archivos nuevos.".into(),
+        1 => "Se añadió un archivo.".into(),
+        _ => format!("Se añadieron {n} archivos."),
     }
 }
 
@@ -1031,7 +1063,7 @@ impl eframe::App for App {
         });
         if !dropped.is_empty() && !self.show_options && self.dialog.is_none() {
             let n = self.m.add(dropped);
-            self.notice = format!("Añadidos {n} archivo(s).");
+            self.notice = added_notice(n);
         }
         let busy = self.m.is_running();
         let mut ev = Events::default();
@@ -1154,7 +1186,11 @@ impl eframe::App for App {
                 self.empty(ui, &mut ev);
                 return;
             }
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
+                if ui.available_width() > 570. {
+                    ui.heading("Archivos");
+                    ui.add_space(10.);
+                }
                 ui.add_enabled_ui(!busy, |ui| {
                     if ui.button("+  Añadir archivos…").clicked() {
                         ev.action = Some(Action::PickFiles);
@@ -1169,19 +1205,21 @@ impl eframe::App for App {
                     if ui.button("Pegar").on_hover_text("Ctrl+V").clicked() {
                         ev.action = Some(Action::Paste);
                     }
-                    if ui
-                        .button("Vaciar lista")
-                        .on_hover_text("Conserva los archivos en disco")
-                        .clicked()
-                    {
-                        ev.action = Some(Action::Clear);
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .button("Vaciar lista")
+                            .on_hover_text("Conserva los archivos en disco")
+                            .clicked()
+                        {
+                            ev.action = Some(Action::Clear);
+                        }
+                    });
                 });
             });
             ui.add_space(7.0);
             ui.separator();
             ui.horizontal(|ui| {
-                ui.add_space(8.0);
+                ui.add_space(13.0);
                 let mut checked = self.m.all_selected();
                 let label = if sel.is_empty() {
                     format!("Seleccionar todo ({})", all.len())
@@ -1196,7 +1234,7 @@ impl eframe::App for App {
                     ev.select_all = Some(checked);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(12.0);
+                    ui.add_space(45.0);
                     if sel.is_empty() || busy {
                         ui.strong("Formato de salida");
                         return;
@@ -1273,7 +1311,7 @@ impl eframe::App for App {
             ),
             Some(p) if p.failed > 0 => format!("OwnConv — {} con error", p.failed),
             Some(p) if p.finished > 0 && p.cancelled == 0 => {
-                format!("OwnConv — {} convertido(s)", p.ok + p.warned)
+                format!("OwnConv — {}", self.m.summary())
             }
             _ => "OwnConv".to_string(),
         };
