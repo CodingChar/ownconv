@@ -6,7 +6,7 @@ use onwc_core::{
         sanitize, symlink_stays_inside, transfer, windows_safe, ArchiveKind, ArchiveOptions,
         ArchiveReader, ArchiveRegistry, ArchiveSpec, ArchiveWriter, Compression, DiskSink,
         EntryKind, EntryMeta, Input, LayerWriter, Limits, NullSink, Output, Platform, Policy,
-        Progress, WriterSink,
+        Progress, SafeEntry, Sink, WriterSink,
     },
     Error, Result,
 };
@@ -141,6 +141,15 @@ pub fn default_extract_dest(archive: &Path) -> PathBuf {
 /// Salida por defecto al comprimir o convertir `input` a un contenedor con la extensión `ext`
 /// (`zip`, `tar.gz`…): junto al original, con su nombre sin las extensiones de compresión.
 pub fn default_pack_output(input: &Path, ext: &str) -> PathBuf {
+    // Una capa sola comprime un archivo tal cual: conserva su nombre (`informe.pdf.gz`).
+    let layer_only =
+        ArchiveSpec::from_name(&format!("x.{ext}")).is_some_and(|(s, _)| s.container.is_none());
+    if layer_only && !input.is_dir() {
+        let name = input
+            .file_name()
+            .map_or_else(|| "archivo".into(), |n| n.to_string_lossy().into_owned());
+        return input.with_file_name(format!("{name}.{ext}"));
+    }
     // Una carpeta conserva su nombre entero (`datos.v2` → `datos.v2.zip`).
     let stem = if input.is_dir() {
         input
@@ -240,12 +249,59 @@ pub fn extract(
     force: bool,
     st: &ArchiveSettings,
 ) -> Result<ExtractOutcome> {
+    extract_selected(reg, archive, dest, &[], force, st)
+}
+
+/// Como [`extract`], pero solo con las entradas indicadas en `only`: nombres tal como aparecen en
+/// el archivo (una carpeta incluye todo su contenido) o patrones con `*` y `?`. Vacío extrae todo.
+/// Las rutas se conservan dentro del destino. Si el destino ya existe se añade a él, siempre que
+/// no haya que reemplazar nada (o `force`). Un nombre que no esté en el archivo es un error.
+pub fn extract_selected(
+    reg: &ArchiveRegistry,
+    archive: &Path,
+    dest: Option<&Path>,
+    only: &[String],
+    force: bool,
+    st: &ArchiveSettings,
+) -> Result<ExtractOutcome> {
+    extract_picked(reg, archive, dest, only, true, force, st)
+}
+
+/// Como [`extract_selected`], pero los nombres son literales: `*` y `?` no son comodines
+/// (para la interfaz, que pasa nombres tal como los listó).
+pub fn extract_entries(
+    reg: &ArchiveRegistry,
+    archive: &Path,
+    dest: Option<&Path>,
+    names: &[String],
+    force: bool,
+    st: &ArchiveSettings,
+) -> Result<ExtractOutcome> {
+    extract_picked(reg, archive, dest, names, false, force, st)
+}
+
+fn extract_picked(
+    reg: &ArchiveRegistry,
+    archive: &Path,
+    dest: Option<&Path>,
+    only: &[String],
+    globs: bool,
+    force: bool,
+    st: &ArchiveSettings,
+) -> Result<ExtractOutcome> {
     let spec = spec_of(reg, archive)?;
+    if !only.is_empty() && spec.container.is_none() {
+        return Err(Error::Invalid(format!(
+            "{}: tiene un solo archivo; extráigalo entero",
+            archive.display()
+        )));
+    }
     let dest = dest
         .map(Path::to_path_buf)
         .unwrap_or_else(|| default_extract_dest(archive));
     different(archive, &dest)?;
-    if fs::symlink_metadata(&dest).is_ok() && !force {
+    // Una extracción parcial puede completar una carpeta que ya existe.
+    if fs::symlink_metadata(&dest).is_ok() && !force && only.is_empty() {
         return Err(Error::Exists(dest));
     }
     if let Some(dir) = dest.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -255,7 +311,89 @@ pub fn extract(
     // incluso cuando el motivo inicial de la reversión fue una cancelación.
     match spec.container {
         None => extract_single(reg, archive, &spec, &dest, force, st),
-        Some(_) => extract_container(reg, archive, &spec, &dest, force, st),
+        Some(_) => extract_container(reg, archive, &spec, &dest, (only, globs), force, st),
+    }
+}
+
+/// Ruta de una entrada sin `./` inicial ni barras sobrantes, con `/` como separador.
+fn norm_entry(p: &str) -> String {
+    let p = p.replace('\\', "/");
+    let mut s = p.as_str();
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest;
+    }
+    s.trim_matches('/').to_string()
+}
+
+/// Destino que solo deja pasar las entradas pedidas; el resto se lee y se descarta (los límites
+/// de la política siguen contando, así un archivo bomba no se esconde en lo que no se extrae).
+struct Only<'a> {
+    patterns: Vec<String>,
+    globs: bool,
+    hits: Vec<bool>,
+    inner: &'a mut dyn Sink,
+}
+
+impl<'a> Only<'a> {
+    fn new(only: &[String], globs: bool, inner: &'a mut dyn Sink) -> Self {
+        let patterns: Vec<String> = only.iter().map(|p| norm_entry(p)).collect();
+        Self {
+            globs,
+            hits: vec![false; patterns.len()],
+            patterns,
+            inner,
+        }
+    }
+
+    fn wants(&mut self, e: &SafeEntry<'_>) -> bool {
+        let names = [norm_entry(&e.meta.path), e.path.joined()];
+        let mut any = false;
+        for (p, hit) in self.patterns.iter().zip(&mut self.hits) {
+            let glob = self.globs && p.contains(['*', '?']);
+            if names.iter().any(|n| {
+                n == p
+                    || p.is_empty()
+                    || n.strip_prefix(p.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+                    || (glob && glob_match(p, n))
+            }) {
+                *hit = true;
+                any = true;
+            }
+        }
+        any
+    }
+
+    fn missing(&self) -> Result<()> {
+        let miss: Vec<String> = self
+            .patterns
+            .iter()
+            .zip(&self.hits)
+            .filter(|(_, h)| !**h)
+            .map(|(p, _)| format!("«{p}»"))
+            .collect();
+        if miss.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::Invalid(format!(
+                "no está en el archivo: {}",
+                miss.join(", ")
+            )))
+        }
+    }
+}
+
+impl Sink for Only<'_> {
+    fn entry(&mut self, e: &SafeEntry<'_>, data: &mut dyn Read) -> Result<()> {
+        if self.wants(e) {
+            self.inner.entry(e, data)
+        } else {
+            io::copy(data, &mut io::sink())?;
+            Ok(())
+        }
+    }
+    fn finish(&mut self) -> Result<()> {
+        self.inner.finish()
     }
 }
 
@@ -264,6 +402,7 @@ fn extract_container(
     archive: &Path,
     spec: &ArchiveSpec,
     dest: &Path,
+    (only, globs): (&[String], bool),
     force: bool,
     st: &ArchiveSettings,
 ) -> Result<ExtractOutcome> {
@@ -273,19 +412,33 @@ fn extract_container(
     let mut policy = Policy::new(st.limits, Platform::current());
     policy.input_size = Some(size);
     let mut sink = DiskSink::new(&tmp);
-    or_cancelled(
-        transfer(&mut *reader, &mut sink, &mut policy, &st.progress),
-        st,
-    )?;
+    if only.is_empty() {
+        or_cancelled(
+            transfer(&mut *reader, &mut sink, &mut policy, &st.progress),
+            st,
+        )?;
+    } else {
+        let mut filtered = Only::new(only, globs, &mut sink);
+        or_cancelled(
+            transfer(&mut *reader, &mut filtered, &mut policy, &st.progress),
+            st,
+        )?;
+        filtered.missing()?;
+    }
     let files = count_files(&tmp)?;
     if st.progress.cancelled() {
         return Err(Error::Cancelled);
     }
     match fs::symlink_metadata(dest) {
-        Ok(_) if !force => return Err(Error::Exists(dest.to_path_buf())),
+        Ok(_) if !force && only.is_empty() => return Err(Error::Exists(dest.to_path_buf())),
         Ok(_) => {
             let mut plan = Vec::new();
             plan_merge(&tmp, dest, archive, &mut plan)?;
+            if !force {
+                if let Some(m) = plan.iter().find(|m| m.replace) {
+                    return Err(Error::Exists(m.to.clone()));
+                }
+            }
             apply_merge(plan, dest, &st.progress)?;
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -386,6 +539,100 @@ fn extract_single(
     publish(tmp, dest, force)?;
     Ok(ExtractOutcome {
         dest: dest.to_owned(),
+        files: 1,
+        bytes,
+        warnings: policy.warnings,
+    })
+}
+
+/// Escribe en un archivo el contenido de una sola entrada y descarta las demás.
+struct OneFile {
+    want: String,
+    out: Option<BufWriter<File>>,
+    found: bool,
+}
+
+impl Sink for OneFile {
+    fn entry(&mut self, e: &SafeEntry<'_>, data: &mut dyn Read) -> Result<()> {
+        let hit =
+            !self.found && (norm_entry(&e.meta.path) == self.want || e.path.joined() == self.want);
+        if !hit {
+            io::copy(data, &mut io::sink())?;
+            return Ok(());
+        }
+        if e.meta.kind != EntryKind::File {
+            return Err(Error::Invalid(format!(
+                "«{}» no es un archivo normal (es una carpeta o un enlace): extráigalo con su carpeta",
+                self.want
+            )));
+        }
+        self.found = true;
+        let out = self
+            .out
+            .as_mut()
+            .ok_or_else(|| Error::Invalid("salida cerrada".into()))?;
+        io::copy(data, out)?;
+        Ok(())
+    }
+    fn finish(&mut self) -> Result<()> {
+        if let Some(mut w) = self.out.take() {
+            w.flush()?;
+        }
+        Ok(())
+    }
+}
+
+/// Extrae una sola entrada de un contenedor como un archivo suelto en `dest`, sin las carpetas
+/// que la contienen dentro del archivo comprimido.
+pub fn extract_file(
+    reg: &ArchiveRegistry,
+    archive: &Path,
+    entry: &str,
+    dest: &Path,
+    force: bool,
+    st: &ArchiveSettings,
+) -> Result<ExtractOutcome> {
+    let spec = spec_of(reg, archive)?;
+    if spec.container.is_none() {
+        return extract(reg, archive, Some(dest), force, st);
+    }
+    let want = norm_entry(entry);
+    if want.is_empty() {
+        return Err(Error::Invalid("indique qué archivo extraer".into()));
+    }
+    different(archive, dest)?;
+    if fs::symlink_metadata(dest).is_ok() && !force {
+        return Err(Error::Exists(dest.to_path_buf()));
+    }
+    if let Some(dir) = dest.parent().filter(|d| !d.as_os_str().is_empty()) {
+        fs::create_dir_all(dir)?;
+    }
+    let (mut reader, size) = open_reader(reg, archive, &spec, &st.opts)?;
+    let (file, tmp) = stage(dest, force)?;
+    let mut policy = Policy::new(st.limits, Platform::current());
+    policy.input_size = Some(size);
+    let mut sink = OneFile {
+        want,
+        out: Some(BufWriter::with_capacity(64 * 1024, file)),
+        found: false,
+    };
+    or_cancelled(
+        transfer(&mut *reader, &mut sink, &mut policy, &st.progress),
+        st,
+    )?;
+    if !sink.found {
+        return Err(Error::Invalid(format!(
+            "no está en el archivo: «{}»",
+            sink.want
+        )));
+    }
+    if st.progress.cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let bytes = fs::metadata(&tmp)?.len();
+    publish(tmp, dest, force)?;
+    Ok(ExtractOutcome {
+        dest: dest.to_path_buf(),
         files: 1,
         bytes,
         warnings: policy.warnings,

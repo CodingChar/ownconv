@@ -195,15 +195,32 @@ fn run_pack(a: PackArgs) -> Result<bool, Error> {
     Ok(true)
 }
 
+/// Qué parte de un archivo comprimido extraer.
+struct Selection {
+    only: Vec<String>,
+    file: Option<String>,
+}
+
 fn run_unpack(
     archives: Vec<PathBuf>,
     output: Option<PathBuf>,
     pass: PasswordArgs,
     limits: LimitArgs,
+    sel: Selection,
     force: bool,
     quiet: bool,
 ) -> Result<bool, Error> {
     use onwc_engine::archive_ops as ops;
+    if sel.file.is_some() && archives.len() > 1 {
+        return Err(Error::Invalid(
+            "--file extrae de un solo archivo comprimido".into(),
+        ));
+    }
+    if archives.len() > 1 && output.is_some() {
+        return Err(Error::Invalid(
+            "-o solo vale con un archivo comprimido; sin -o cada uno se extrae junto a sí".into(),
+        ));
+    }
     if archives.len() > 1 {
         let mut paths = onwc_engine::batch::BatchPaths::new(archives.iter().map(PathBuf::as_path))?;
         for archive in &archives {
@@ -221,7 +238,24 @@ fn run_unpack(
     };
     let mut ok = true;
     for a in &archives {
-        match ops::extract(&reg, a, output.as_deref(), force, &st) {
+        let r = match &sel.file {
+            Some(entry) => {
+                let name = entry
+                    .trim_end_matches(['/', '\\'])
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or_default();
+                match output.clone() {
+                    Some(dest) => ops::extract_file(&reg, a, entry, &dest, force, &st),
+                    None if name.is_empty() || name == "." || name == ".." => Err(Error::Invalid(
+                        format!("«{entry}»: no es el nombre de un archivo"),
+                    )),
+                    None => ops::extract_file(&reg, a, entry, &a.with_file_name(name), force, &st),
+                }
+            }
+            None => ops::extract_selected(&reg, a, output.as_deref(), &sel.only, force, &st),
+        };
+        match r {
             Ok(o) => {
                 for w in &o.warnings {
                     eprintln!("aviso ({}): {w}", a.display());
@@ -402,6 +436,12 @@ enum Cmd {
         pass: PasswordArgs,
         #[command(flatten)]
         limits: LimitArgs,
+        /// Extrae solo esta entrada o carpeta (repetible); admite `*` y `?`. Vea `onwc list`.
+        #[arg(long, value_name = "RUTA")]
+        only: Vec<String>,
+        /// Extrae una sola entrada como archivo suelto, sin sus carpetas (en -o o junto al archivo).
+        #[arg(long, value_name = "RUTA", conflicts_with = "only")]
+        file: Option<String>,
         /// Sustituye lo que ya exista en el destino.
         #[arg(long)]
         force: bool,
@@ -727,9 +767,19 @@ fn run(cli: Cli) -> Result<bool, Error> {
             output,
             pass,
             limits,
+            only,
+            file,
             force,
             quiet,
-        } => run_unpack(archives, output, pass, limits, force, quiet),
+        } => run_unpack(
+            archives,
+            output,
+            pass,
+            limits,
+            Selection { only, file },
+            force,
+            quiet,
+        ),
         Cmd::List {
             archive,
             pass,

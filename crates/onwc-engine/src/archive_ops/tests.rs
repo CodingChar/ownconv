@@ -469,3 +469,273 @@ fn fusion_revierte_cambios_si_falla_un_movimiento_posterior() {
     assert_eq!(fs::read(t.p("dest/a")).unwrap(), b"original");
     assert_eq!(t.names("dest"), ["a"]);
 }
+
+#[test]
+fn extraer_solo_lo_elegido_en_todos_los_formatos() {
+    let reg = archive_registry();
+    for ext in ["zip", "7z", "tar", "tar.gz", "tar.xz", "tar.zst", "tar.bz2"] {
+        let t = Tmp::new(&format!("solo-{ext}"));
+        make_tree(&t.p("proyecto"));
+        let out = t.p(&format!("p.{ext}"));
+        pack(&reg, &[t.p("proyecto")], &out, &[], false, &st()).unwrap();
+        // Un archivo por su nombre (con barra inicial y «./» que se ignoran) y una carpeta entera.
+        let only = vec!["./proyecto/a.txt".to_string(), "proyecto/sub/".to_string()];
+        let o = extract_selected(&reg, &out, Some(&t.p("x")), &only, false, &st()).unwrap();
+        assert_eq!(o.files, 3, "{ext}: a.txt, ñandú y datos.bin");
+        assert_eq!(fs::read(t.p("x/proyecto/a.txt")).unwrap(), b"hola\n");
+        assert_eq!(
+            fs::read(t.p("x/proyecto/sub/hondo/datos.bin")).unwrap(),
+            fs::read(t.p("proyecto/sub/hondo/datos.bin")).unwrap(),
+            "{ext}"
+        );
+        assert!(t.p("x/proyecto/sub/ñandú ✓.txt").is_file(), "{ext}");
+        assert!(!t.p("x/proyecto/vacio").exists() && !t.p("x/proyecto/run.sh").exists());
+        // Un patrón con comodines.
+        let o =
+            extract_selected(&reg, &out, Some(&t.p("y")), &["*.sh".into()], false, &st()).unwrap();
+        assert_eq!(o.files, 1, "{ext}");
+        assert!(t.p("y/proyecto/run.sh").is_file());
+        // Un solo archivo, suelto y sin sus carpetas.
+        let o = extract_file(
+            &reg,
+            &out,
+            "proyecto/sub/ñandú ✓.txt",
+            &t.p("suelto.txt"),
+            false,
+            &st(),
+        )
+        .unwrap();
+        assert_eq!(o.files, 1);
+        assert_eq!(fs::read(t.p("suelto.txt")).unwrap(), b"unicode", "{ext}");
+        assert!(
+            t.names(".")
+                .iter()
+                .all(|n| !n.contains("onwc-") && !n.starts_with('.')),
+            "{ext}: {:?}",
+            t.names(".")
+        );
+    }
+}
+
+#[test]
+fn una_extraccion_parcial_completa_la_carpeta_sin_pisar_nada() {
+    let reg = archive_registry();
+    let t = Tmp::new("parcial-fusion");
+    make_tree(&t.p("proyecto"));
+    let out = t.p("p.zip");
+    pack(&reg, &[t.p("proyecto")], &out, &[], false, &st()).unwrap();
+    let dest = t.p("p");
+    extract_selected(
+        &reg,
+        &out,
+        Some(&dest),
+        &["proyecto/a.txt".into()],
+        false,
+        &st(),
+    )
+    .unwrap();
+    // La segunda vez, en la misma carpeta, añade lo nuevo.
+    extract_selected(
+        &reg,
+        &out,
+        Some(&dest),
+        &["proyecto/vacio".into()],
+        false,
+        &st(),
+    )
+    .unwrap();
+    assert!(dest.join("proyecto/a.txt").is_file() && dest.join("proyecto/vacio").is_file());
+    // Volver a pedir algo que ya está no lo pisa sin permiso…
+    fs::write(dest.join("proyecto/a.txt"), b"mio").unwrap();
+    let e = extract_selected(
+        &reg,
+        &out,
+        Some(&dest),
+        &["proyecto/a.txt".into()],
+        false,
+        &st(),
+    )
+    .unwrap_err();
+    assert!(matches!(e, Error::Exists(_)), "{e}");
+    assert_eq!(fs::read(dest.join("proyecto/a.txt")).unwrap(), b"mio");
+    // …y con permiso, sí.
+    extract_selected(
+        &reg,
+        &out,
+        Some(&dest),
+        &["proyecto/a.txt".into()],
+        true,
+        &st(),
+    )
+    .unwrap();
+    assert_eq!(fs::read(dest.join("proyecto/a.txt")).unwrap(), b"hola\n");
+    // Un archivo suelto existente tampoco se pisa sin permiso.
+    let e = extract_file(
+        &reg,
+        &out,
+        "proyecto/a.txt",
+        &dest.join("proyecto/vacio"),
+        false,
+        &st(),
+    )
+    .unwrap_err();
+    assert!(matches!(e, Error::Exists(_)), "{e}");
+    assert_eq!(t.names("."), ["p", "p.zip", "proyecto"], "sin temporales");
+}
+
+#[test]
+fn pedir_lo_que_no_existe_o_una_carpeta_como_archivo_es_un_error_limpio() {
+    let reg = archive_registry();
+    let t = Tmp::new("parcial-errores");
+    make_tree(&t.p("proyecto"));
+    let out = t.p("p.tar.gz");
+    pack(&reg, &[t.p("proyecto")], &out, &[], false, &st()).unwrap();
+    let e = extract_selected(
+        &reg,
+        &out,
+        Some(&t.p("x")),
+        &["proyecto/a.txt".into(), "no/existe.txt".into()],
+        false,
+        &st(),
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("«no/existe.txt»"), "{e}");
+    // «proyecto/a» no es «proyecto/a.txt»: el prefijo tiene que ser una carpeta.
+    let e = extract_selected(
+        &reg,
+        &out,
+        Some(&t.p("x")),
+        &["proyecto/a".into()],
+        false,
+        &st(),
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("«proyecto/a»"), "{e}");
+    let e = extract_file(&reg, &out, "proyecto/sub", &t.p("sub"), false, &st()).unwrap_err();
+    assert!(e.to_string().contains("no es un archivo normal"), "{e}");
+    let e = extract_file(&reg, &out, "nada", &t.p("nada"), false, &st()).unwrap_err();
+    assert!(e.to_string().contains("«nada»"), "{e}");
+    assert_eq!(
+        t.names("."),
+        ["p.tar.gz", "proyecto"],
+        "no queda nada a medias"
+    );
+    // Una capa suelta no tiene partes que elegir.
+    fs::write(t.p("n.txt"), b"x").unwrap();
+    pack(&reg, &[t.p("n.txt")], &t.p("n.txt.gz"), &[], false, &st()).unwrap();
+    let e = extract_selected(
+        &reg,
+        &t.p("n.txt.gz"),
+        None,
+        &["n.txt".into()],
+        false,
+        &st(),
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("extráigalo entero"), "{e}");
+}
+
+#[test]
+fn la_seleccion_no_abre_la_puerta_a_rutas_hostiles() {
+    let reg = archive_registry();
+    let t = Tmp::new("parcial-hostil");
+    fs::write(
+        t.p("mal.tar"),
+        raw_tar(&[
+            ("ok.txt", b'0', "", b"bien"),
+            ("../../escape.txt", b'0', "", b"mal"),
+        ]),
+    )
+    .unwrap();
+    // Aunque solo se pida lo inofensivo, la entrada hostil hace rechazar el archivo entero.
+    for only in [
+        vec!["ok.txt".to_string()],
+        vec!["../../escape.txt".to_string()],
+    ] {
+        let e = extract_selected(
+            &reg,
+            &t.p("mal.tar"),
+            Some(&t.p("out")),
+            &only,
+            false,
+            &st(),
+        )
+        .unwrap_err();
+        assert!(matches!(e, Error::Unsafe { .. }), "{e}");
+    }
+    let e = extract_file(
+        &reg,
+        &t.p("mal.tar"),
+        "ok.txt",
+        &t.p("ok.txt"),
+        false,
+        &st(),
+    )
+    .unwrap_err();
+    assert!(matches!(e, Error::Unsafe { .. }), "{e}");
+    assert_eq!(t.names("."), ["mal.tar"]);
+}
+
+#[test]
+fn un_archivo_suelto_se_comprime_en_cualquier_formato_y_vuelve_igual() {
+    let reg = archive_registry();
+    let t = Tmp::new("suelto");
+    let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    fs::write(t.p("informe.pdf"), &data).unwrap();
+    for ext in [
+        "zip", "7z", "tar", "tar.gz", "tar.xz", "tar.zst", "tar.bz2", "gz", "xz", "zst", "bz2",
+    ] {
+        let out = default_pack_output(&t.p("informe.pdf"), ext);
+        let layer = matches!(ext, "gz" | "xz" | "zst" | "bz2");
+        let expected = if layer {
+            format!("informe.pdf.{ext}")
+        } else {
+            format!("informe.{ext}")
+        };
+        assert_eq!(out, t.p(&expected));
+        pack(&reg, &[t.p("informe.pdf")], &out, &[], false, &st()).unwrap();
+        let back = t.p(&format!("vuelta-{ext}"));
+        if layer {
+            extract(&reg, &out, Some(&back), false, &st()).unwrap();
+            assert_eq!(fs::read(&back).unwrap(), data, "{ext}");
+        } else {
+            extract(&reg, &out, Some(&back), false, &st()).unwrap();
+            assert_eq!(fs::read(back.join("informe.pdf")).unwrap(), data, "{ext}");
+        }
+    }
+}
+
+#[test]
+fn los_nombres_literales_no_son_comodines() {
+    let reg = archive_registry();
+    let t = Tmp::new("literal");
+    fs::create_dir_all(t.p("d")).unwrap();
+    fs::write(t.p("d/ab"), b"1").unwrap();
+    // `*` no se admite en nombres de Windows: allí basta con comprobar los nombres normales.
+    let star = if cfg!(windows) { "a_" } else { "a*" };
+    fs::write(t.p("d").join(star), b"2").unwrap();
+    pack(&reg, &[t.p("d")], &t.p("d.tar"), &[], false, &st()).unwrap();
+    let o = extract_entries(
+        &reg,
+        &t.p("d.tar"),
+        Some(&t.p("x")),
+        &[format!("d/{star}")],
+        false,
+        &st(),
+    )
+    .unwrap();
+    assert_eq!(o.files, 1);
+    assert!(!t.p("x/d/ab").exists());
+    if !cfg!(windows) {
+        let o = extract_selected(
+            &reg,
+            &t.p("d.tar"),
+            Some(&t.p("y")),
+            &["d/a*".into()],
+            false,
+            &st(),
+        )
+        .unwrap();
+        assert_eq!(o.files, 2, "como patrón, «a*» abarca los dos");
+    }
+}

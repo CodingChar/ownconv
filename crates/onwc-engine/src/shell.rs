@@ -1,5 +1,5 @@
 //! Integración con el explorador de archivos: «Extraer con OwnConv…» en archivos y
-//! «Comprimir con OwnConv…» en carpetas, en el menú contextual. Todo es por usuario, sin permisos de administrador, y se puede quitar.
+//! «Comprimir con OwnConv…» en archivos y carpetas, en el menú contextual. Todo es por usuario, sin permisos de administrador, y se puede quitar.
 //!
 //! - Linux: Dolphin (servicemenu), Nautilus y Caja (scripts), Nemo (acción) y Thunar (acción personalizada).
 //! - Windows: claves bajo `HKCU\Software\Classes\SystemFileAssociations` (menú clásico;
@@ -11,8 +11,10 @@ use std::{
 };
 
 pub const LABEL: &str = "Extraer con OwnConv…";
-/// Entrada para carpetas: la interfaz las recibe como elementos para comprimir.
+/// Entrada para archivos y carpetas: la interfaz se abre preguntando nombre y formato.
 pub const PACK_LABEL: &str = "Comprimir con OwnConv…";
+/// Argumento con el que la interfaz abre directamente «Comprimir en un archivo».
+pub const PACK_FLAG: &str = "--comprimir";
 
 /// Extensiones de archivos comprimidos: también llevan la entrada en Windows.
 const ARCHIVE_EXTENSIONS: &[&str] = &[
@@ -64,19 +66,19 @@ pub fn dolphin_desktop(gui: &str) -> String {
     )
 }
 
-/// Servicio de Dolphin para carpetas.
+/// Servicio de Dolphin para comprimir archivos y carpetas.
 pub fn dolphin_pack_desktop(gui: &str) -> String {
     format!(
-        "[Desktop Entry]\nType=Service\nMimeType=inode/directory;\nActions=onwcPack;\nX-KDE-Priority=TopLevel\n\n\
-         [Desktop Action onwcPack]\nName={PACK_LABEL}\nIcon=archive-insert\nExec={} %F\n",
+        "[Desktop Entry]\nType=Service\nMimeType=all/allfiles;inode/directory;\nActions=onwcPack;\nX-KDE-Priority=TopLevel\n\n\
+         [Desktop Action onwcPack]\nName={PACK_LABEL}\nIcon=archive-insert\nExec={} {PACK_FLAG} %F\n",
         exec_quote(gui)
     )
 }
 
-/// Acción de Nemo solo para carpetas.
+/// Acción de Nemo para comprimir archivos y carpetas.
 pub fn nemo_pack_action(gui: &str) -> String {
     format!(
-        "[Nemo Action]\nName={PACK_LABEL}\nComment=Comprimir con OwnConv\nExec={} %F\nIcon-Name=archive-insert\nSelection=NotNone\nExtensions=dir;\n",
+        "[Nemo Action]\nName={PACK_LABEL}\nComment=Comprimir con OwnConv\nExec={} {PACK_FLAG} %F\nIcon-Name=archive-insert\nSelection=NotNone\nExtensions=any;\n",
         exec_quote(gui)
     )
 }
@@ -95,6 +97,14 @@ pub fn script(gui: &str) -> String {
     )
 }
 
+/// Script de Nautilus y Caja que abre la interfaz pidiendo nombre y formato.
+pub fn pack_script(gui: &str) -> String {
+    format!(
+        "#!/bin/sh\n# Instalado por OwnConv (onwc shell install)\nexec {} {PACK_FLAG} \"$@\"\n",
+        sh_quote(gui)
+    )
+}
+
 fn thunar_block(gui: &str) -> String {
     let cmd = gui
         .replace('&', "&amp;")
@@ -104,7 +114,7 @@ fn thunar_block(gui: &str) -> String {
         "<action>\n\t<icon>document-save-as</icon>\n\t<name>{LABEL}</name>\n\t<unique-id>1700000000000000-1-{MARK}</unique-id>\n\t<command>\"{cmd}\" %F</command>\n\t<description>Convertir con OwnConv</description>\n\t<patterns>*</patterns>\n\t<other-files/>\n\t<text-files/>\n\t<image-files/>\n\t<audio-files/>\n\t<video-files/>\n</action>\n"
     );
     let dirs = format!(
-        "<action>\n\t<icon>archive-insert</icon>\n\t<name>{PACK_LABEL}</name>\n\t<unique-id>1700000000000001-2-{MARK}</unique-id>\n\t<command>\"{cmd}\" %F</command>\n\t<description>Comprimir con OwnConv</description>\n\t<patterns>*</patterns>\n\t<directories/>\n</action>\n"
+        "<action>\n\t<icon>archive-insert</icon>\n\t<name>{PACK_LABEL}</name>\n\t<unique-id>1700000000000001-2-{MARK}</unique-id>\n\t<command>\"{cmd}\" {PACK_FLAG} %F</command>\n\t<description>Comprimir con OwnConv</description>\n\t<patterns>*</patterns>\n\t<directories/>\n\t<other-files/>\n\t<text-files/>\n\t<image-files/>\n\t<audio-files/>\n\t<video-files/>\n</action>\n"
     );
     files + &dirs
 }
@@ -206,11 +216,11 @@ pub fn install_linux(home: &Path, gui: &Path, managers: &[&str]) -> Result<Vec<P
             }
             "nautilus" => {
                 put(&p.nautilus, script(gui), true)?;
-                put(&p.nautilus_pack, script(gui), true)?;
+                put(&p.nautilus_pack, pack_script(gui), true)?;
             }
             "caja" => {
                 put(&p.caja, script(gui), true)?;
-                put(&p.caja_pack, script(gui), true)?;
+                put(&p.caja_pack, pack_script(gui), true)?;
             }
             "nemo" => {
                 put(&p.nemo, nemo_action(gui), false)?;
@@ -281,8 +291,8 @@ fn reg_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// Contenido de un archivo .reg que añade (o quita) la entrada para cada extensión y, para las
-/// carpetas, «Comprimir con OwnConv…».
+/// Contenido de un archivo .reg que añade (o quita) la entrada para cada extensión y, para
+/// cualquier archivo y las carpetas, «Comprimir con OwnConv…».
 pub fn windows_reg(gui: &str, exts: &[&str], install: bool) -> String {
     let mut s = String::from("Windows Registry Editor Version 5.00\r\n\r\n");
     for e in exts {
@@ -299,15 +309,19 @@ pub fn windows_reg(gui: &str, exts: &[&str], install: bool) -> String {
             s.push_str(&format!("[-{key}]\r\n\r\n"));
         }
     }
-    let dir = "HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\OwnConv";
-    if install {
-        s.push_str(&format!(
-            "[{dir}]\r\n@=\"{PACK_LABEL}\"\r\n\"Icon\"=\"{},0\"\r\n\"MultiSelectModel\"=\"Single\"\r\n\r\n[{dir}\\command]\r\n@=\"\\\"{}\\\" \\\"%1\\\"\"\r\n\r\n",
-            reg_escape(gui),
-            reg_escape(gui)
-        ));
-    } else {
-        s.push_str(&format!("[-{dir}]\r\n\r\n"));
+    for key in [
+        "HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\OwnConv",
+        "HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\OwnConvPack",
+    ] {
+        if install {
+            s.push_str(&format!(
+                "[{key}]\r\n@=\"{PACK_LABEL}\"\r\n\"Icon\"=\"{},0\"\r\n\"MultiSelectModel\"=\"Single\"\r\n\r\n[{key}\\command]\r\n@=\"\\\"{}\\\" {PACK_FLAG} \\\"%1\\\"\"\r\n\r\n",
+                reg_escape(gui),
+                reg_escape(gui)
+            ));
+        } else {
+            s.push_str(&format!("[-{key}]\r\n\r\n"));
+        }
     }
     s
 }
@@ -418,9 +432,13 @@ mod tests {
         assert!(nemo_action("/x/gui").contains("Exec=\"/x/gui\" %F"));
         let dp = dolphin_pack_desktop("/x/gui");
         assert!(
-            dp.contains("MimeType=inode/directory;") && dp.contains("Name=Comprimir con OwnConv…")
+            dp.contains("MimeType=all/allfiles;inode/directory;")
+                && dp.contains("Name=Comprimir con OwnConv…")
+                && dp.contains("Exec=\"/x/gui\" --comprimir %F")
         );
-        assert!(nemo_pack_action("/x/gui").contains("Extensions=dir;"));
+        let np = nemo_pack_action("/x/gui");
+        assert!(np.contains("Extensions=any;") && np.contains("--comprimir %F"));
+        assert!(pack_script("/x/gui").contains("exec '/x/gui' --comprimir \"$@\""));
     }
 
     #[test]
@@ -429,6 +447,12 @@ mod tests {
         let con = thunar_add(Some(ajeno), "/x/onwc-gui");
         assert!(con.contains("Extraer con OwnConv") && con.contains("<name>Otra</name>"));
         assert!(con.contains("Comprimir con OwnConv") && con.contains("<directories/>"));
+        assert!(con.contains("\" --comprimir %F</command>"));
+        let pack = &con[con.find("archive-insert").unwrap()..];
+        assert!(
+            pack.contains("<other-files/>"),
+            "también para archivos sueltos"
+        );
         // Reinstalar no duplica.
         assert_eq!(
             thunar_add(Some(&con), "/x/onwc-gui")
@@ -456,8 +480,13 @@ mod tests {
             "[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\OwnConv\\command]"
         ));
         assert!(r.contains("@=\"Comprimir con OwnConv…\""));
+        assert!(
+            r.contains("[HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\OwnConvPack\\command]")
+        );
+        assert!(r.contains("onwc-gui.exe\\\" --comprimir \\\"%1\\\"\""));
         let q = windows_reg("", &["pdf"], false);
         assert!(q.contains("[-HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\OwnConv]"));
+        assert!(q.contains("[-HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\OwnConvPack]"));
         assert!(q.contains(
             "[-HKEY_CURRENT_USER\\Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\OwnConv]"
         ));

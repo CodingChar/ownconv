@@ -458,3 +458,99 @@ fn argumentos_de_archivo_invalidos_devuelven_dos() {
         assert!(out.stdout.is_empty());
     }
 }
+
+#[test]
+fn unpack_only_y_file_extraen_solo_lo_pedido() {
+    let d = tmpdir("parcial");
+    let p = project(&d);
+    let a = d.join("p.7z");
+    let o = onwc()
+        .args(["pack", "-q", "-o"])
+        .arg(&a)
+        .arg(&p)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    // Una carpeta y un patrón.
+    let o = onwc()
+        .args([
+            "unpack",
+            "-q",
+            "--only",
+            "proyecto/sub",
+            "--only",
+            "*.js",
+            "-o",
+        ])
+        .arg(d.join("x"))
+        .arg(&a)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(d.join("x/proyecto/sub/b.bin").is_file());
+    assert!(d.join("x/proyecto/node_modules/m.js").is_file());
+    assert!(!d.join("x/proyecto/a.txt").exists());
+    // Un archivo suelto: por defecto junto al comprimido, con su nombre.
+    let o = onwc()
+        .args(["unpack", "-q", "--file", "proyecto/a.txt"])
+        .arg(&a)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(fs::read(d.join("a.txt")).unwrap(), b"hola\n");
+    // Otra vez: ya existe y no se pisa sin --force (código 1, mensaje claro).
+    let o = onwc()
+        .args(["unpack", "-q", "--file", "proyecto/a.txt"])
+        .arg(&a)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(err(&o).contains("--force"), "{}", err(&o));
+    // Lo que no existe se nombra en el error y no deja nada.
+    let o = onwc()
+        .args(["unpack", "-q", "--only", "no/esta", "-o"])
+        .arg(d.join("y"))
+        .arg(&a)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("«no/esta»"), "{}", err(&o));
+    assert!(!d.join("y").exists());
+    // --file con un nombre que no es de archivo, y --only junto a --file, se rechazan.
+    let o = onwc()
+        .args(["unpack", "-q", "--file", "proyecto/.."])
+        .arg(&a)
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    let o = onwc()
+        .args(["unpack", "--file", "a", "--only", "b"])
+        .arg(&a)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+}
+
+#[test]
+fn pack_comprime_un_archivo_suelto_con_capa_o_contenedor() {
+    let d = tmpdir("suelto");
+    let f = d.join("informe.pdf");
+    fs::write(&f, b"%PDF-1.4 prueba").unwrap();
+    for out in ["informe.pdf.gz", "informe.zip"] {
+        let o = onwc()
+            .args(["pack", "-q", "-o"])
+            .arg(d.join(out))
+            .arg(&f)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{out}: {}", err(&o));
+    }
+    let o = onwc()
+        .args(["unpack", "-q", "--file", "informe.pdf", "-o"])
+        .arg(d.join("de-zip.pdf"))
+        .arg(d.join("informe.zip"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(fs::read(d.join("de-zip.pdf")).unwrap(), b"%PDF-1.4 prueba");
+}

@@ -103,10 +103,13 @@ cuando superan 8 MiB por búfer. Algunos códecs aún cargan un documento, libro
     onwc pack fotos/ docs/ -o todo.zip -x '*.tmp' -x node_modules
     onwc pack datos/ -o datos.7z -l 9 --password   # pide la contraseña sin mostrarla (o --password-file)
     onwc pack log.txt -o log.txt.xz                # capa suelta: un solo archivo
+    onwc pack informe.pdf -o informe.zip           # un archivo suelto también va en un contenedor
     onwc list todo.zip [--json]                    # sin extraer; marca las entradas peligrosas
     onwc test *.tar.gz                             # lee todo y comprueba la integridad, sin escribir
     onwc unpack todo.zip                           # crea ./todo/ junto al archivo
     onwc unpack a.7z -o destino/ --force
+    onwc unpack todo.zip --only docs/ --only '*.pdf'  # solo esa carpeta y esos archivos
+    onwc unpack todo.zip --file docs/informe.pdf   # un solo archivo, suelto: ./informe.pdf
     onwc convert paquete.tar.gz -o paquete.zip     # de contenedor a contenedor, en flujo
     onwc convert notas.csv.gz --to json            # atraviesa la capa: crea notas.json
     onwc convert datos.csv --to json --compress xz # crea datos.json.xz
@@ -121,6 +124,13 @@ razón de compresión (10 000×, pasado 1 GiB) que se pueden bajar con `--max-si
 `--max-ratio`; un tamaño declarado que no coincide con los datos reales se trata como corrupción. En Windows
 se renombran los nombres reservados (`CON`, `NUL`, `COM1`…), los caracteres prohibidos y los nombres que solo
 se distinguen por mayúsculas. La contraseña nunca se acepta como argumento (quedaría en el historial).
+
+`--only` acepta nombres tal como los muestra `onwc list` (una carpeta incluye su contenido) o patrones con `*`
+y `?`. Las rutas se conservan dentro del destino; si la carpeta de destino ya existe, lo extraído se añade a ella
+siempre que no haya que reemplazar nada (o con `--force`). Un nombre que no está en el archivo es un error y no
+se extrae nada. `--file` extrae una sola entrada como archivo suelto, sin sus carpetas, en `-o` o junto al
+archivo comprimido. Lo que no se pide se lee igualmente: los topes de seguridad cuentan todo el archivo, y una
+entrada peligrosa hace rechazarlo entero aunque no se haya pedido.
 
 La extracción se prepara en una carpeta temporal. Cuando el destino es nuevo, se publica con un único
 cambio de nombre. Al fusionar con `--force`, se comprueban los conflictos primero y se conservan copias
@@ -148,8 +158,8 @@ solo una parte de la lista y cada uno a un formato distinto:
 
 - Casilla o clic en el nombre para seleccionar; Ctrl + clic suma o quita, Mayús + clic marca un rango y
   Ctrl+A marca todo. «Aplicar a selección» cambia el formato de todos los marcados a la vez.
-- «Convertir selección» procesa solo los marcados; «Convertir todo», la lista entera. Los archivos de formato
-  desconocido se omiten y se avisa, sin bloquear a los demás.
+- «Convertir selección» procesa solo los marcados; «Convertir todo», la lista entera. Un archivo de formato
+  desconocido aparece con «Elegir…»: se omite (y se avisa) hasta que se le elija un formato de compresión.
 - «Guardar en» muestra dónde se guardarán los resultados. Con «Cambiar…» se elige una carpeta para toda la
   lista y con «Restablecer» se vuelve a guardar junto a cada original. En «Opciones…» se controla el reemplazo
   de archivos, la contraseña de los comprimidos, la codificación y los saltos de línea.
@@ -170,7 +180,17 @@ solo una parte de la lista y cada uno a un formato distinto:
 - **Archivos comprimidos y carpetas** van en la misma lista. Un ZIP, 7z, TAR o TAR.GZ… ofrece «Extraer» (a una
   carpeta junto al archivo, o a la carpeta de salida elegida) y convertirse a otro contenedor; una carpeta
   (botón «Añadir carpeta…» o arrastrada) se comprime a ZIP, 7z, TAR.GZ, TAR.XZ, TAR.ZST, TAR.BZ2 o TAR; una
-  capa suelta como `notas.csv.gz` se descomprime o se convierte lo de dentro. Para archivos protegidos, y para
+  capa suelta como `notas.csv.gz` se descomprime o se convierte lo de dentro.
+- **Cualquier archivo suelto** se puede comprimir desde su fila: el desplegable tiene, después de sus
+  conversiones, el grupo «Comprimir como» con los contenedores (`informe.zip`) y las capas GZ, XZ, ZST y BZ2
+  (`informe.pdf.gz`). «Comprimir juntos…» (abajo, con varios marcados, o en el menú «…») crea **un solo**
+  archivo comprimido con todo lo marcado, con el nombre y el formato que se elijan; «Aplicar a selección →
+  ZIP», en cambio, crea un ZIP por elemento.
+- **Ver contenido…** (menú «…» o doble clic en un archivo comprimido) lista lo que hay dentro sin extraer, con
+  búsqueda. Se pueden marcar archivos y carpetas y pulsar «Extraer elegidos» (se conservan sus carpetas, dentro
+  de la carpeta de extracción habitual) o el botón «Extraer» de una fila para sacar solo ese archivo, suelto,
+  junto al comprimido (o en la carpeta de «Guardar en»). Si el archivo trae rutas peligrosas, se marcan en rojo
+  y no se extrae nada. Para archivos protegidos, y para
   cifrar los ZIP y 7z que se creen, escriba la contraseña en «Opciones…» bajo «Archivos comprimidos». No se guarda en disco.
   «Cancelar» detiene también un archivo grande a medias, sin dejar restos.
 - Copiar deja los archivos en el portapapeles del sistema para pegarlos en el explorador. Cortar los saca de la
@@ -181,9 +201,9 @@ solo una parte de la lista y cada uno a un formato distinto:
 
 `onwc shell install` actúa solo sobre el usuario actual, sin permisos de administrador. Añade dos entradas:
 **«Extraer con OwnConv…»** en archivos (documentos y archivos comprimidos) y **«Comprimir con OwnConv…»** en
-carpetas. En Linux se instalan para los gestores detectados (Dolphin, Nautilus, Caja, Nemo, Thunar; `--all`
+archivos y carpetas, que abre directamente el diálogo de nombre y formato (`onwc-gui --comprimir …`). En Linux se instalan para los gestores detectados (Dolphin, Nautilus, Caja, Nemo, Thunar; `--all`
 para todos). En Windows escriben claves en `HKCU\Software\Classes` (`SystemFileAssociations` para cada
-extensión y `Directory` para carpetas) mediante `reg.exe`; en Windows 11 aparecen en «Mostrar más opciones».
+extensión, `*` para comprimir cualquier archivo y `Directory` para carpetas) mediante `reg.exe`; en Windows 11 aparecen en «Mostrar más opciones».
 Las entradas abren `onwc-gui` con lo elegido ya cargado. El código de Windows solo está probado como
 generación de texto; no se ha podido ejecutar en una máquina Windows.
 

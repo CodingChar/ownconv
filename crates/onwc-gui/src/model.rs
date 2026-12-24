@@ -56,6 +56,10 @@ pub const ARCHIVE_TARGETS: &[(&str, &str)] = &[
     ("tar", "TAR"),
 ];
 
+/// Capas de compresión para un archivo suelto: lo comprimen tal cual (`informe.pdf.gz`).
+pub const LAYER_TARGETS: &[(&str, &str)] =
+    &[("gz", "GZ"), ("xz", "XZ"), ("zst", "ZST"), ("bz2", "BZ2")];
+
 impl Target {
     pub fn name(self) -> &'static str {
         match self {
@@ -63,9 +67,15 @@ impl Target {
             Self::Extract => "Extraer",
             Self::Archive(ext) => ARCHIVE_TARGETS
                 .iter()
+                .chain(LAYER_TARGETS)
                 .find(|(e, _)| *e == ext)
                 .map_or("?", |(_, n)| n),
         }
+    }
+
+    /// Si crea un archivo comprimido (para agrupar estos destinos aparte en los menús).
+    pub fn compresses(self) -> bool {
+        matches!(self, Self::Archive(_))
     }
 }
 
@@ -183,12 +193,14 @@ fn run_job(
         Target::Archive(ext) => {
             let out = dest;
             let encrypt = matches!(ext, "zip" | "7z");
-            if password.is_some() && !encrypt && input.is_dir() {
+            // Una carpeta o un archivo normal se comprime; un archivo comprimido se convierte.
+            let fresh = input.is_dir() || archive_ops::detect_archive(areg, input).is_none();
+            if password.is_some() && !encrypt && fresh {
                 return Err(Error::Invalid(
                     "las contraseñas solo se admiten en ZIP y 7z: quite la contraseña en Opciones o elija uno de esos formatos".into(),
                 ));
             }
-            let o = if input.is_dir() {
+            let o = if fresh {
                 archive_ops::pack(
                     areg,
                     &[input.to_path_buf()],
@@ -240,7 +252,7 @@ impl Item {
             (Some(a), Some(f)) => format!("{} en {a}", f.name()),
             (Some(a), None) => a.clone(),
             (None, Some(f)) => f.name().to_string(),
-            (None, None) => "desconocido".to_string(),
+            (None, None) => "otro tipo".to_string(),
         }
     }
 }
@@ -266,6 +278,90 @@ pub struct Model {
     last_run: Vec<usize>,
     /// Se llama desde el hilo de trabajo cada vez que algo cambia, para despertar la interfaz.
     waker: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Tarea suelta en curso (comprimir varios en uno, extraer partes de un archivo).
+    task_rx: Option<Receiver<TaskDone>>,
+    /// Resultado de la última tarea suelta, hasta que la interfaz lo recoja.
+    pub task_done: Option<TaskDone>,
+    /// Qué hace la tarea suelta en curso, para mostrarlo.
+    task_label: &'static str,
+}
+
+/// Una operación que no es «cada elemento a su formato».
+#[derive(Debug, Clone)]
+pub enum Task {
+    /// Comprimir varios archivos y carpetas en un solo archivo comprimido.
+    PackMany {
+        inputs: Vec<PathBuf>,
+        output: PathBuf,
+    },
+    /// Extraer algunas entradas (con sus carpetas) a una carpeta; vacío extrae todo.
+    ExtractSome {
+        archive: PathBuf,
+        only: Vec<String>,
+        dest: PathBuf,
+    },
+    /// Extraer una sola entrada como archivo suelto.
+    ExtractFile {
+        archive: PathBuf,
+        entry: String,
+        dest: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct TaskDone {
+    pub task: Task,
+    pub result: Result<(PathBuf, u64, Vec<String>), Failure>,
+}
+
+impl TaskDone {
+    /// Frase para la barra de avisos.
+    pub fn message(&self) -> String {
+        match (&self.result, &self.task) {
+            (Ok((out, n, w)), task) => {
+                let what = match task {
+                    Task::PackMany { .. } => "Creado",
+                    _ => "Extraído",
+                };
+                let count = match (task, n) {
+                    (Task::ExtractFile { .. }, _) => String::new(),
+                    (_, 1) => " (1 archivo)".into(),
+                    (_, n) => format!(" ({n} archivos)"),
+                };
+                let warn = match w.len() {
+                    0 => String::new(),
+                    1 => format!(". Aviso: {}", w[0]),
+                    k => format!(". {k} avisos; el primero: {}", w[0]),
+                };
+                format!("{what} {}{count}{warn}", file_name(out))
+            }
+            (Err(f), task) => {
+                let what = match task {
+                    Task::PackMany { .. } => "comprimir",
+                    _ => "extraer",
+                };
+                match &f.hint {
+                    Some(h) => format!("No se pudo {what}: {}. {h}", f.message),
+                    None => format!("No se pudo {what}: {}", f.message),
+                }
+            }
+        }
+    }
+}
+
+/// Nombre válido para un archivo nuevo (sin carpetas ni caracteres que el sistema no admite).
+pub fn valid_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() || name == "." || name == ".." {
+        return Err("Escriba un nombre.".into());
+    }
+    if name
+        .chars()
+        .any(|c| c == '/' || c == '\\' || c == '\0' || (cfg!(windows) && "<>:\"|?*".contains(c)))
+    {
+        return Err("El nombre no puede llevar / \\ ni caracteres reservados.".into());
+    }
+    Ok(name)
 }
 
 pub const ENCODINGS: &[&str] = &[
@@ -295,6 +391,9 @@ impl Model {
             cancel: Arc::new(AtomicBool::new(false)),
             last_run: Vec::new(),
             waker: None,
+            task_rx: None,
+            task_done: None,
+            task_label: "",
         }
     }
 
@@ -305,7 +404,129 @@ impl Model {
     }
 
     pub fn is_running(&self) -> bool {
-        self.rx.is_some()
+        self.rx.is_some() || self.task_rx.is_some()
+    }
+
+    /// Si lo que está en curso es una tarea suelta (no la lista), qué está haciendo.
+    pub fn task_running(&self) -> Option<&'static str> {
+        self.task_rx.as_ref().map(|_| self.task_label)
+    }
+
+    fn archive_settings(&self) -> ArchiveSettings {
+        ArchiveSettings {
+            opts: ArchiveOptions {
+                password: Some(self.archive_password.clone()).filter(|p| !p.is_empty()),
+                threads: std::thread::available_parallelism()
+                    .map_or(1, |n| n.get().saturating_sub(1))
+                    .clamp(1, 4),
+                ..Default::default()
+            },
+            progress: onwc_core::archive::Progress {
+                cancel: Arc::clone(&self.cancel),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// Carpeta donde se guarda lo que sale de `input`: la elegida o la del propio archivo.
+    pub fn dest_dir_for(&self, input: &Path) -> PathBuf {
+        self.out_dir
+            .clone()
+            .or_else(|| input.parent().map(Path::to_path_buf))
+            .unwrap_or_default()
+    }
+
+    /// Lanza una tarea suelta en un hilo; el resultado llega a `task_done` con `poll`.
+    pub fn start_task(&mut self, task: Task) {
+        if self.is_running() {
+            return;
+        }
+        let (tx, rx) = channel();
+        self.cancel.store(false, Ordering::Relaxed);
+        let st = self.archive_settings();
+        let areg = Arc::clone(&self.areg);
+        let force = self.overwrite;
+        let waker = self.waker.clone();
+        self.task_done = None;
+        self.task_label = match task {
+            Task::PackMany { .. } => "Comprimiendo…",
+            _ => "Extrayendo…",
+        };
+        self.task_rx = Some(rx);
+        thread::spawn(move || {
+            let r = match &task {
+                Task::PackMany { inputs, output } => {
+                    let encrypt = output.extension().is_some_and(|e| {
+                        e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("7z")
+                    });
+                    if st.opts.password.is_some() && !encrypt {
+                        Err(Error::Invalid(
+                            "las contraseñas solo se admiten en ZIP y 7z: quite la contraseña en Opciones o elija uno de esos formatos".into(),
+                        ))
+                    } else {
+                        archive_ops::pack(&areg, inputs, output, &[], force, &st)
+                            .map(|o| (o.output, o.files, o.warnings))
+                    }
+                }
+                Task::ExtractSome {
+                    archive,
+                    only,
+                    dest,
+                } => archive_ops::extract_entries(&areg, archive, Some(dest), only, force, &st)
+                    .map(|o| (o.dest, o.files, o.warnings)),
+                Task::ExtractFile {
+                    archive,
+                    entry,
+                    dest,
+                } => archive_ops::extract_file(&areg, archive, entry, dest, force, &st)
+                    .map(|o| (o.dest, o.files, o.warnings)),
+            };
+            let result = r.map_err(|e| Failure::from_error(&e));
+            let _ = tx.send(TaskDone { task, result });
+            if let Some(w) = &waker {
+                w();
+            }
+        });
+    }
+
+    /// Lee el contenido de un archivo comprimido en otro hilo (puede tardar con un `.tar.xz`).
+    pub fn list_contents(
+        &self,
+        archive: &Path,
+    ) -> Receiver<Result<Vec<archive_ops::Listed>, String>> {
+        let (tx, rx) = channel();
+        let areg = Arc::clone(&self.areg);
+        let st = ArchiveSettings {
+            progress: Default::default(),
+            ..self.archive_settings()
+        };
+        let archive = archive.to_path_buf();
+        let waker = self.waker.clone();
+        thread::spawn(move || {
+            let r = archive_ops::list(&areg, &archive, &st).map_err(|e| {
+                let f = Failure::from_error(&e);
+                match f.hint {
+                    Some(h) => format!("{}. {h}", f.message),
+                    None => f.message,
+                }
+            });
+            let _ = tx.send(r);
+            if let Some(w) = &waker {
+                w();
+            }
+        });
+        rx
+    }
+
+    /// Si el elemento es un contenedor cuyo contenido se puede ver y extraer por partes.
+    pub fn browsable(&self, i: usize) -> bool {
+        self.items.get(i).is_some_and(|it| {
+            it.path.is_file()
+                && it.archive.is_some()
+                && archive_ops::detect_archive(&self.areg, &it.path)
+                    .is_some_and(|s| s.container.is_some())
+        })
     }
 
     /// Añade archivos (sin repetir). Cada uno hereda el último formato elegido si le sirve,
@@ -320,10 +541,12 @@ impl Model {
                 continue;
             }
             let (format, archive, avail) = self.classify(&p);
+            // Un archivo que no se sabe convertir solo se comprime si el usuario lo pide.
+            let plain = format.is_none() && archive.is_none();
             let target = self
                 .last_target
                 .filter(|t| avail.contains(t))
-                .or_else(|| avail.first().copied());
+                .or_else(|| avail.first().copied().filter(|_| !plain));
             self.items.push(Item {
                 path: p,
                 format,
@@ -354,12 +577,22 @@ impl Model {
         if p.is_dir() {
             return (None, Some("carpeta".into()), packs(None));
         }
+        // Cualquier archivo normal se puede comprimir, en un contenedor o con una capa suelta.
+        let compress = || {
+            packs(None)
+                .into_iter()
+                .chain(LAYER_TARGETS.iter().map(|(ext, _)| Target::Archive(ext)))
+        };
         if let Some(f) = onwc_engine::detect(p) {
-            let avail = targets(&self.reg, f).into_iter().map(Target::Doc).collect();
+            let avail = targets(&self.reg, f)
+                .into_iter()
+                .map(Target::Doc)
+                .chain(compress())
+                .collect();
             return (Some(f), None, avail);
         }
         let Some(spec) = archive_ops::detect_archive(&self.areg, p) else {
-            return (None, None, Vec::new());
+            return (None, None, compress().collect());
         };
         let label = |c: Option<ArchiveKind>, l: Option<onwc_core::archive::Compression>| {
             let mut parts: Vec<String> = Vec::new();
@@ -525,11 +758,9 @@ impl Model {
         ok.len()
     }
 
-    pub fn unknown_files(&self) -> usize {
-        self.items
-            .iter()
-            .filter(|i| i.format.is_none() && i.archive.is_none())
-            .count()
+    /// Elementos sin nada que hacer elegido: se omiten al convertir.
+    pub fn without_target(&self) -> usize {
+        self.items.iter().filter(|i| i.target.is_none()).count()
     }
 
     /// Archivos de la lista indicada que se pueden convertir (formato conocido y destino elegido).
@@ -716,6 +947,20 @@ impl Model {
 
     /// Recoge el avance pendiente. Devuelve `true` si hubo cambios.
     pub fn poll(&mut self) -> bool {
+        if let Some(rx) = &self.task_rx {
+            match rx.try_recv() {
+                Ok(done) => {
+                    self.task_done = Some(done);
+                    self.task_rx = None;
+                    return true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.task_rx = None;
+                    return true;
+                }
+            }
+        }
         let Some(rx) = &self.rx else { return false };
         let mut changed = false;
         loop {
@@ -1080,9 +1325,12 @@ mod tests {
             2,
             "sin repetidos (aunque la ruta se escriba distinto) ni inexistentes"
         );
-        assert_eq!(m.unknown_files(), 1);
-        assert_eq!(m.items[1].target, None);
-        assert!(m.item_targets(1).is_empty());
+        assert_eq!(m.without_target(), 1);
+        assert_eq!(
+            m.items[1].target, None,
+            "lo desconocido no se comprime sin pedirlo"
+        );
+        assert!(m.item_targets(1).iter().all(|t| t.compresses()));
         // El desconocido no impide convertir los demás.
         let all = m.all_indices();
         assert_eq!(m.convertible(&all), 1);
@@ -1411,10 +1659,25 @@ mod tests {
 
         let doc = by("nota.docx");
         assert!(doc.archive.is_none() && doc.format == Some(Format::Docx));
-        assert!(doc.avail.iter().all(|t| matches!(t, Target::Doc(_))));
+        // Primero sus conversiones; después, comprimirlo en un contenedor o con una capa.
+        let first_pack = doc.avail.iter().position(|t| t.compresses()).unwrap();
+        assert!(doc.avail[..first_pack]
+            .iter()
+            .all(|t| matches!(t, Target::Doc(_))));
+        assert!(
+            doc.avail.contains(&Target::Archive("zip"))
+                && doc.avail.contains(&Target::Archive("gz"))
+        );
+        assert!(
+            matches!(doc.target, Some(Target::Doc(_))),
+            "por defecto, convertir"
+        );
 
-        assert!(by("raro.bin").avail.is_empty());
-        assert_eq!(m.unknown_files(), 1, "solo el .bin es desconocido");
+        let raro = by("raro.bin");
+        assert!(raro.avail.contains(&Target::Archive("7z")) && raro.target.is_none());
+        assert_eq!(m.without_target(), 1, "solo el .bin queda sin formato");
+        // Una capa suelta no se ofrece para una carpeta.
+        assert!(!by("proyecto").avail.contains(&Target::Archive("gz")));
         fs::remove_dir_all(d).unwrap();
     }
 
@@ -1548,5 +1811,140 @@ mod tests {
             .collect();
         assert!(sobras.is_empty(), "{sobras:?}");
         fs::remove_dir_all(d).unwrap();
+    }
+
+    fn wait_task(m: &mut Model) -> TaskDone {
+        for _ in 0..500 {
+            m.poll();
+            if let Some(d) = m.task_done.take() {
+                assert!(!m.is_running());
+                return d;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("la tarea no terminó");
+    }
+
+    #[test]
+    fn un_archivo_suelto_se_comprime_desde_su_fila() {
+        let d = tmp("suelto");
+        fs::write(d.join("nota.md"), "# Hola\n").unwrap();
+        fs::write(d.join("raro.bin"), [7u8; 1000]).unwrap();
+        let mut m = Model::new(onwc_engine::registry());
+        m.add([d.join("nota.md"), d.join("raro.bin")]);
+        assert_eq!(m.set_target(&[0], Target::Archive("gz")), 1);
+        assert_eq!(m.set_target(&[1], Target::Archive("zip")), 1);
+        m.start(&[0, 1]);
+        wait(&mut m);
+        assert!(done(&m, 0) && done(&m, 1), "{:?}", m.items);
+        assert!(d.join("nota.md.gz").is_file() && d.join("raro.zip").is_file());
+        // Con contraseña, una capa no se puede cifrar: se dice en vez de crearla sin cifrar.
+        m.archive_password = "x".into();
+        m.overwrite = true;
+        m.start(&[0]);
+        wait(&mut m);
+        assert!(matches!(&m.items[0].status, Status::Failed(f) if f.message.contains("ZIP y 7z")));
+        // En ZIP sí se cifra, y para leerlo hace falta la contraseña.
+        m.start(&[1]);
+        wait(&mut m);
+        assert!(done(&m, 1));
+        let areg = archive_ops::archive_registry();
+        let e = archive_ops::extract(
+            &areg,
+            &d.join("raro.zip"),
+            Some(&d.join("x")),
+            false,
+            &ArchiveSettings::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(e, Error::Password(_)), "{e}");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn comprimir_varios_en_uno_y_extraer_solo_una_parte() {
+        let d = tmp("tareas");
+        let p = project(&d);
+        fs::write(d.join("nota.md"), "# Hola\n").unwrap();
+        let mut m = Model::new(onwc_engine::registry());
+        m.add([p.clone(), d.join("nota.md")]);
+        let zip = d.join("juntos.zip");
+        m.start_task(Task::PackMany {
+            inputs: vec![p.clone(), d.join("nota.md")],
+            output: zip.clone(),
+        });
+        assert_eq!(m.task_running(), Some("Comprimiendo…"));
+        assert!(
+            m.is_running() && !m.can_start(&[0]),
+            "la lista espera a la tarea"
+        );
+        let r = wait_task(&mut m);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert!(
+            r.message().starts_with("Creado juntos.zip ("),
+            "{}",
+            r.message()
+        );
+        // Los elementos de la lista no cambian: fue una tarea aparte.
+        assert!(m.items.iter().all(|i| i.status == Status::Pending));
+
+        // Se ve el contenido sin extraer.
+        m.add([zip.clone()]);
+        assert!(m.browsable(2) && !m.browsable(1) && !m.browsable(0));
+        let listed = m.list_contents(&zip).recv().unwrap().unwrap();
+        assert!(listed.iter().any(|l| l.path == "nota.md"));
+        assert!(listed.iter().any(|l| l.path == "proyecto/a.txt"));
+
+        // Extraer solo una parte, en la carpeta de salida elegida.
+        let out = d.join("salida");
+        m.out_dir = Some(out.clone());
+        let dest = m.dest_dir_for(&zip).join("juntos");
+        m.start_task(Task::ExtractSome {
+            archive: zip.clone(),
+            only: vec!["nota.md".into()],
+            dest: dest.clone(),
+        });
+        let r = wait_task(&mut m);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.message(), "Extraído juntos (1 archivo)");
+        assert!(out.join("juntos/nota.md").is_file() && !out.join("juntos/proyecto").exists());
+        // Otra parte se añade a la misma carpeta.
+        m.start_task(Task::ExtractSome {
+            archive: zip.clone(),
+            only: vec!["proyecto/a.txt".into()],
+            dest: dest.clone(),
+        });
+        assert!(wait_task(&mut m).result.is_ok());
+        assert!(out.join("juntos/proyecto/a.txt").is_file());
+        // Un archivo suelto, sin sus carpetas.
+        m.start_task(Task::ExtractFile {
+            archive: zip.clone(),
+            entry: "proyecto/a.txt".into(),
+            dest: out.join("a.txt"),
+        });
+        let r = wait_task(&mut m);
+        assert_eq!(r.message(), "Extraído a.txt");
+        assert_eq!(fs::read_to_string(out.join("a.txt")).unwrap(), "hola\n");
+        // Repetirlo falla sin pisar, con la pista de Opciones.
+        m.start_task(Task::ExtractFile {
+            archive: zip.clone(),
+            entry: "proyecto/a.txt".into(),
+            dest: out.join("a.txt"),
+        });
+        let r = wait_task(&mut m);
+        assert!(
+            r.message().contains("ya existe") && r.message().contains("Reemplazar"),
+            "{}",
+            r.message()
+        );
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn nombres_para_archivos_nuevos() {
+        assert_eq!(valid_name("  copia  "), Ok("copia"));
+        for bad in ["", " ", ".", "..", "a/b", "a\\b"] {
+            assert!(valid_name(bad).is_err(), "{bad:?}");
+        }
     }
 }

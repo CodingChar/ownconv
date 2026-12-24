@@ -4,18 +4,80 @@ mod model;
 
 use eframe::egui::{self, Key, Modifiers};
 use files::Clip;
-use model::{file_name, Item, Model, Status, Target, ENCODINGS};
-use onwc_core::text::LineEnding;
+use model::{file_name, valid_name, Item, Model, Status, Target, Task, ARCHIVE_TARGETS, ENCODINGS};
+use onwc_core::{archive::EntryKind, text::LineEnding};
+use onwc_engine::archive_ops::{self, Listed};
 use std::{
     path::{Path, PathBuf},
+    sync::mpsc::{Receiver, TryRecvError},
     time::Duration,
 };
 
 /// Ventanas emergentes (una a la vez).
 enum Dialog {
-    Rename { path: PathBuf, text: String },
+    Rename {
+        path: PathBuf,
+        text: String,
+    },
     ConfirmDelete(Vec<PathBuf>),
     Props(PathBuf),
+    /// Comprimir varios elementos en un solo archivo: nombre y formato.
+    PackMany {
+        paths: Vec<PathBuf>,
+        name: String,
+        ext: &'static str,
+        error: Option<String>,
+    },
+    Contents(Box<Contents>),
+}
+
+/// Ventana con el contenido de un archivo comprimido, para extraer solo una parte.
+struct Contents {
+    archive: PathBuf,
+    /// Listado que se está leyendo en otro hilo.
+    rx: Option<Receiver<Result<Vec<Listed>, String>>>,
+    entries: Vec<Listed>,
+    checked: Vec<bool>,
+    error: Option<String>,
+    filter: String,
+    /// Resultado de la última extracción hecha desde aquí: (correcto, texto).
+    message: Option<(bool, String)>,
+}
+
+impl Contents {
+    /// Ruta sin barra final, para comparar carpetas con su contenido.
+    fn key(l: &Listed) -> &str {
+        l.path.trim_end_matches('/')
+    }
+
+    fn is_dir(l: &Listed) -> bool {
+        l.kind == EntryKind::Dir
+    }
+
+    /// Índices que cuelgan de la carpeta `i`.
+    fn children(&self, i: usize) -> Vec<usize> {
+        let prefix = format!("{}/", Self::key(&self.entries[i]));
+        (0..self.entries.len())
+            .filter(|&k| k != i && self.entries[k].path.starts_with(&prefix))
+            .collect()
+    }
+
+    /// Lo que se pide al extraer: archivos marcados y carpetas marcadas que no tienen nada
+    /// listado dentro (una carpeta con contenido ya va con lo que se marque de ella).
+    fn picked(&self) -> Vec<String> {
+        (0..self.entries.len())
+            .filter(|&i| self.checked[i])
+            .filter(|&i| !Self::is_dir(&self.entries[i]) || self.children(i).is_empty())
+            .map(|i| Self::key(&self.entries[i]).to_string())
+            .collect()
+    }
+
+    fn unsafe_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|l| l.unsafe_reason.is_some())
+            .count()
+    }
 }
 
 /// Lo que el usuario pidió en esta pasada; se aplica después de dibujar para no
@@ -39,6 +101,10 @@ enum Action {
     PickFiles,
     PickFolder,
     Clear,
+    /// Comprimir los elementos indicados en un solo archivo (pide nombre y formato).
+    PackMany(Vec<usize>),
+    /// Ver el contenido de un archivo comprimido para extraer una parte.
+    Browse(usize),
 }
 
 #[derive(Default)]
@@ -63,12 +129,24 @@ struct App {
     show_options: bool,
     /// Último título puesto a la ventana (solo se cambia cuando varía).
     title: String,
+    /// Resultado de la última tarea suelta, para «Mostrar en la carpeta».
+    last_output: Option<PathBuf>,
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, files: Vec<PathBuf>) -> Self {
+    /// `pack`: se abrió desde «Comprimir con OwnConv…»; se pregunta enseguida nombre y formato.
+    fn new(cc: &eframe::CreationContext<'_>, files: Vec<PathBuf>, pack: bool) -> Self {
         let mut m = Model::new(onwc_engine::registry());
         m.add(files);
+        let dialog = (pack && !m.items.is_empty()).then(|| {
+            let paths: Vec<PathBuf> = m.items.iter().map(|i| i.path.clone()).collect();
+            Dialog::PackMany {
+                name: pack_name(&paths),
+                paths,
+                ext: "zip",
+                error: None,
+            }
+        });
         // El hilo de conversión despierta la ventana cada vez que algo cambia: así el resultado
         // se ve al instante, sin esperar a que el usuario mueva el ratón.
         let ctx = cc.egui_ctx.clone();
@@ -76,10 +154,11 @@ impl App {
         Self {
             m,
             clip: Clip::new(),
-            dialog: None,
+            dialog,
             notice: String::new(),
             show_options: false,
             title: String::new(),
+            last_output: None,
         }
     }
 
@@ -297,7 +376,378 @@ impl App {
                 self.m.clear();
                 self.notice.clear();
             }
+            Action::PackMany(idx) => {
+                let paths = self.paths(&idx);
+                if !paths.is_empty() {
+                    self.dialog = Some(Dialog::PackMany {
+                        name: pack_name(&paths),
+                        paths,
+                        ext: "zip",
+                        error: None,
+                    });
+                }
+            }
+            Action::Browse(i) => {
+                if let Some(it) = self.m.items.get(i) {
+                    let archive = it.path.clone();
+                    self.dialog = Some(Dialog::Contents(Box::new(Contents {
+                        rx: Some(self.m.list_contents(&archive)),
+                        archive,
+                        entries: Vec::new(),
+                        checked: Vec::new(),
+                        error: None,
+                        filter: String::new(),
+                        message: None,
+                    })));
+                }
+            }
         }
+    }
+
+    fn pack_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        paths: Vec<PathBuf>,
+        mut name: String,
+        mut ext: &'static str,
+        mut error: Option<String>,
+    ) -> Option<Dialog> {
+        let (mut ok, mut cancel) = (false, false);
+        let dir = self.m.dest_dir_for(&paths[0]);
+        egui::Window::new("Comprimir en un archivo")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.;
+                ui.label(match paths.len() {
+                    1 => "Se guardará en un archivo comprimido:".to_string(),
+                    n => format!("Los {n} elementos irán juntos en un solo archivo comprimido:"),
+                });
+                for p in paths.iter().take(4) {
+                    ui.weak(file_name(p));
+                }
+                if paths.len() > 4 {
+                    ui.weak(format!("… y {} más", paths.len() - 4));
+                }
+                ui.add_space(4.);
+                let field = ui.make_persistent_id("onwc-comprimir-nombre");
+                if ui.memory(|m| m.has_focus(field))
+                    && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+                {
+                    ok = true;
+                }
+                egui::Grid::new("comprimir")
+                    .spacing([10., 8.])
+                    .show(ui, |ui| {
+                        ui.label("Nombre");
+                        ui.horizontal(|ui| {
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut name)
+                                    .id(field)
+                                    .desired_width(230.0),
+                            );
+                            if !r.has_focus() && !ui.input(|i| i.pointer.any_down()) && !ok {
+                                r.request_focus();
+                            }
+                            egui::ComboBox::from_id_salt("comprimir-formato")
+                                .width(90.)
+                                .selected_text(format!(".{ext}"))
+                                .show_ui(ui, |ui| {
+                                    for (e, label) in ARCHIVE_TARGETS {
+                                        ui.selectable_value(&mut ext, *e, *label);
+                                    }
+                                });
+                        });
+                        ui.end_row();
+                        ui.label("Carpeta");
+                        let d = dir.display().to_string();
+                        ui.add(egui::Label::new(egui::RichText::new(&d).weak()).truncate())
+                            .on_hover_text(&d);
+                        ui.end_row();
+                    });
+                if !self.m.archive_password.is_empty() {
+                    if matches!(ext, "zip" | "7z") {
+                        ui.weak("Se cifrará con la contraseña de Opciones.");
+                    } else {
+                        ui.colored_label(
+                            ink(ui, AMBER),
+                            "La contraseña de Opciones solo sirve para ZIP y 7z.",
+                        );
+                    }
+                }
+                if let Some(e) = &error {
+                    ui.colored_label(ink(ui, RED), e);
+                }
+                ui.add_space(4.);
+                ui.horizontal(|ui| {
+                    if ui.add(primary("Comprimir")).clicked() {
+                        ok = true;
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        cancel = true;
+                    }
+                });
+                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                    cancel = true;
+                }
+            });
+        if cancel {
+            return None;
+        }
+        if ok {
+            match valid_name(&name) {
+                Ok(n) => {
+                    // Si se escribió la extensión, no se repite.
+                    let base = n.strip_suffix(&format!(".{ext}")).unwrap_or(n);
+                    let output = dir.join(format!("{base}.{ext}"));
+                    if paths.iter().any(|p| output.starts_with(p) || *p == output) {
+                        error = Some(
+                            "El archivo comprimido no puede quedar dentro de lo que se comprime."
+                                .into(),
+                        );
+                    } else {
+                        self.notice.clear();
+                        self.m.start_task(Task::PackMany {
+                            inputs: paths,
+                            output,
+                        });
+                        return None;
+                    }
+                }
+                Err(e) => error = Some(e),
+            }
+        }
+        Some(Dialog::PackMany {
+            paths,
+            name,
+            ext,
+            error,
+        })
+    }
+
+    fn contents_dialog(&mut self, ctx: &egui::Context, mut c: Box<Contents>) -> Option<Dialog> {
+        if let Some(rx) = &c.rx {
+            match rx.try_recv() {
+                Ok(Ok(v)) => {
+                    c.checked = vec![false; v.len()];
+                    c.entries = v;
+                    c.rx = None;
+                }
+                Ok(Err(e)) => {
+                    c.error = Some(e);
+                    c.rx = None;
+                }
+                Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
+                Err(TryRecvError::Disconnected) => {
+                    c.error = Some("No se pudo leer el archivo.".into());
+                    c.rx = None;
+                }
+            }
+        }
+        let mut open = true;
+        let mut task = None;
+        let busy = self.m.is_running();
+        let dir = self.m.dest_dir_for(&c.archive);
+        let folder = dir.join(
+            archive_ops::default_extract_dest(&c.archive)
+                .file_name()
+                .unwrap_or_default(),
+        );
+        let bad = c.unsafe_count();
+        // Tamaño fijo según la ventana principal: no crece al aparecer un mensaje y cabe
+        // también con la ventana al mínimo.
+        let area = ctx.content_rect();
+        let size = egui::vec2(
+            (area.width() - 48.).clamp(380., 600.),
+            (area.height() - 70.).clamp(220., 430.),
+        );
+        egui::Window::new(format!("Contenido de {}", file_name(&c.archive)))
+            .id(egui::Id::unique("onwc-contenido"))
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .fixed_size(size)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.spacing_mut().interact_size.y = 22.;
+                if c.rx.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new());
+                        ui.label("Leyendo el contenido…");
+                    });
+                    return;
+                }
+                if let Some(e) = &c.error {
+                    ui.colored_label(ink(ui, RED), format!("No se pudo leer el contenido: {e}"));
+                    return;
+                }
+                if bad > 0 {
+                    ui.colored_label(
+                        ink(ui, RED),
+                        "Este archivo trae rutas peligrosas (en rojo). Por seguridad no se extrae nada de él.",
+                    );
+                }
+                let files = c.entries.iter().filter(|l| !Contents::is_dir(l)).count();
+                let total: u64 = c.entries.iter().filter_map(|l| l.size).sum();
+                let picked = c.picked();
+                ui.horizontal(|ui| {
+                    let n_checked = c.checked.iter().filter(|x| **x).count();
+                    let mut all = !c.entries.is_empty() && n_checked == c.entries.len();
+                    let partial = n_checked > 0 && !all;
+                    let label = if picked.is_empty() {
+                        format!("{} · {}", file_count(files), format_size(total))
+                    } else {
+                        format!("{} de {} elegidos", picked.len(), file_count(files))
+                    };
+                    if ui
+                        .add_enabled(
+                            bad == 0,
+                            egui::Checkbox::new(&mut all, label)
+                                .indeterminate(partial),
+                        )
+                        .changed()
+                    {
+                        c.checked.iter_mut().for_each(|x| *x = all);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut c.filter)
+                                .hint_text("Buscar")
+                                .desired_width(170.),
+                        );
+                    });
+                });
+                ui.separator();
+                let needle = c.filter.to_lowercase();
+                let rows: Vec<usize> = (0..c.entries.len())
+                    .filter(|&i| needle.is_empty() || c.entries[i].path.to_lowercase().contains(&needle))
+                    .collect();
+                let mut toggled = None;
+                let row_h = ui.spacing().interact_size.y;
+                if rows.is_empty() {
+                    ui.weak(if needle.is_empty() {
+                        "El archivo está vacío.".to_string()
+                    } else {
+                        format!("Nada coincide con «{}».", c.filter.trim())
+                    });
+                }
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .max_height((ui.available_height() - 96.).max(60.))
+                    .show_rows(ui, row_h, rows.len(), |ui, range| {
+                        for &i in &rows[range] {
+                            let l = &c.entries[i];
+                            let key = Contents::key(l);
+                            let depth = key.matches('/').count();
+                            let base = key.rsplit('/').next().unwrap_or(key);
+                            ui.horizontal(|ui| {
+                                let mut on = c.checked[i];
+                                if ui
+                                    .add_enabled(l.unsafe_reason.is_none() && bad == 0, egui::Checkbox::without_text(&mut on))
+                                    .changed()
+                                {
+                                    toggled = Some((i, on));
+                                }
+                                // Con búsqueda se ve la ruta entera; sin ella, el árbol sangrado.
+                                let shown = if needle.is_empty() {
+                                    ui.add_space(depth as f32 * 14.);
+                                    base.to_string()
+                                } else {
+                                    key.to_string()
+                                };
+                                let text = if Contents::is_dir(l) {
+                                    egui::RichText::new(format!("{shown}/")).strong()
+                                } else {
+                                    egui::RichText::new(shown)
+                                };
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let loose = l.kind == EntryKind::File && l.unsafe_reason.is_none() && bad == 0;
+                                    if loose
+                                        && ui
+                                            .add_enabled(!busy, egui::Button::new("Extraer").small())
+                                            .on_hover_text(format!("Guardar solo este archivo en {}", dir.display()))
+                                            .clicked()
+                                    {
+                                        task = Some(Task::ExtractFile {
+                                            archive: c.archive.clone(),
+                                            entry: key.to_string(),
+                                            dest: dir.join(base),
+                                        });
+                                    }
+                                    if let Some(sz) = l.size.filter(|_| !Contents::is_dir(l)) {
+                                        ui.weak(format_size(sz));
+                                    }
+                                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                        let r = match &l.unsafe_reason {
+                                            Some(why) => ui
+                                                .add(egui::Label::new(text.color(ink(ui, RED))).truncate())
+                                                .on_hover_text(why),
+                                            None => ui.add(egui::Label::new(text).truncate()).on_hover_text(&l.path),
+                                        };
+                                        let _ = r;
+                                    });
+                                });
+                            });
+                        }
+                    });
+                if let Some((i, on)) = toggled {
+                    c.checked[i] = on;
+                    if Contents::is_dir(&c.entries[i]) {
+                        for k in c.children(i) {
+                            c.checked[k] = on;
+                        }
+                    }
+                }
+                ui.separator();
+                let shown = folder.display().to_string();
+                ui.add(egui::Label::new(egui::RichText::new(format!("Se extrae en {shown}")).weak()).truncate())
+                    .on_hover_text(&shown);
+                // La línea del resultado siempre ocupa su sitio, aunque esté vacía.
+                let (good, m) = c.message.clone().unwrap_or((true, String::new()));
+                let color = if good { GREEN } else { RED };
+                ui.add(egui::Label::new(egui::RichText::new(&m).color(ink(ui, color))).truncate())
+                    .on_hover_text(&m);
+                ui.horizontal(|ui| {
+                    if let Some(doing) = self.m.task_running() {
+                        ui.add(egui::Spinner::new());
+                        ui.label(doing);
+                        if ui.button("Cancelar").clicked() {
+                            self.m.cancel();
+                        }
+                        return;
+                    }
+                    let n = c.picked().len();
+                    if ui
+                        .add_enabled(!busy && bad == 0 && n > 0, primary(format!("Extraer elegidos ({n})")))
+                        .clicked()
+                    {
+                        task = Some(Task::ExtractSome {
+                            archive: c.archive.clone(),
+                            only: c.picked(),
+                            dest: folder.clone(),
+                        });
+                    }
+                    if ui
+                        .add_enabled(!busy && bad == 0, egui::Button::new("Extraer todo"))
+                        .clicked()
+                    {
+                        task = Some(Task::ExtractSome {
+                            archive: c.archive.clone(),
+                            only: Vec::new(),
+                            dest: folder.clone(),
+                        });
+                    }
+                });
+            });
+        if let Some(t) = task {
+            c.message = None;
+            self.m.start_task(t);
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) && !ctx.egui_wants_keyboard_input() {
+            open = false;
+        }
+        open.then_some(Dialog::Contents(c))
     }
 
     fn index_of(&self, p: &Path) -> Option<usize> {
@@ -475,6 +925,13 @@ impl App {
                 }
                 open.then_some(Dialog::Props(path))
             }
+            Dialog::PackMany {
+                paths,
+                name,
+                ext,
+                error,
+            } => self.pack_dialog(ctx, paths, name, ext, error),
+            Dialog::Contents(c) => self.contents_dialog(ctx, c),
         };
     }
 
@@ -539,12 +996,22 @@ impl App {
         });
         ui.add_enabled_ui(!busy && !common.is_empty(), |ui| {
             ui.menu_button("Convertir a…", |ui| {
-                for t in &common {
-                    if ui.button(t.name()).clicked() {
-                        act = Some(Action::ConvertTo(idx.to_vec(), *t));
-                    }
+                if let Some(t) = target_list(ui, &common, None) {
+                    act = Some(Action::ConvertTo(idx.to_vec(), t));
                 }
             });
+        });
+        ui.add_enabled_ui(!busy, |ui| {
+            if ui
+                .button(plural("Comprimir…", "Comprimir juntos…"))
+                .on_hover_text("Crear un archivo comprimido con el nombre y el formato que elija")
+                .clicked()
+            {
+                act = Some(Action::PackMany(idx.to_vec()));
+            }
+            if !many && self.m.browsable(idx[0]) && ui.button("Ver contenido…").clicked() {
+                act = Some(Action::Browse(idx[0]));
+            }
         });
         ui.separator();
         if ui.button("Abrir").clicked() {
@@ -686,14 +1153,28 @@ impl App {
     }
 
     fn feedback(&mut self, ui: &mut egui::Ui, ev: &mut Events) {
-        let unknown = self.m.unknown_files();
-        if unknown > 0 {
-            ui.label(format!("Se omiten {unknown} por formato desconocido."));
+        let idle = self.m.without_target();
+        if idle > 0 {
+            ui.label(if idle == 1 {
+                "Se omite 1 archivo sin formato elegido: puede comprimirlo desde su fila.".to_string()
+            } else {
+                format!("Se omiten {idle} archivos sin formato elegido: puede comprimirlos desde su fila.")
+            });
         }
         if !self.notice.is_empty() {
             ui.horizontal(|ui| {
                 if ui.small_button("Cerrar").clicked() {
                     self.notice.clear();
+                    self.last_output = None;
+                }
+                if let Some(p) = self.last_output.clone() {
+                    if ui
+                        .small_button("Mostrar")
+                        .on_hover_text(p.display().to_string())
+                        .clicked()
+                    {
+                        self.reveal_all(&[p]);
+                    }
                 }
                 ui.add(egui::Label::new(&self.notice).truncate())
                     .on_hover_text(&self.notice);
@@ -812,10 +1293,11 @@ impl App {
                         ui.add_enabled_ui(!busy && !it.avail.is_empty(), |ui| {
                             egui::ComboBox::from_id_salt(("destino", i))
                                 .width(108.0)
-                                .selected_text(t.map_or("—", |t| t.name()))
+                                .selected_text(t.map_or("Elegir…", |t| t.name()))
+                                .height(360.)
                                 .show_ui(ui, |ui| {
-                                    for f in &it.avail {
-                                        ui.selectable_value(&mut t, Some(*f), f.name());
+                                    if let Some(f) = target_list(ui, &it.avail, t) {
+                                        t = Some(f);
                                     }
                                 });
                         });
@@ -847,6 +1329,10 @@ impl App {
                                 .on_hover_text(it.path.display().to_string());
                             if r.clicked() {
                                 ev.click = Some((i, ui.input(|i| i.modifiers)));
+                            }
+                            // Doble clic en un archivo comprimido: ver qué hay dentro.
+                            if r.double_clicked() && !busy && self.m.browsable(i) {
+                                ev.action = Some(Action::Browse(i));
                             }
                             menu_targets.push(r);
                         });
@@ -910,6 +1396,45 @@ impl App {
                     ev.action = Some(a);
                 }
             });
+        }
+    }
+}
+
+/// Lista de destinos para un menú, con los de compresión agrupados aparte. Devuelve el elegido.
+fn target_list(ui: &mut egui::Ui, targets: &[Target], current: Option<Target>) -> Option<Target> {
+    let mixed = targets.iter().any(|t| !t.compresses());
+    let mut picked = None;
+    let mut grouped = false;
+    for &t in targets {
+        if t.compresses() && mixed && !grouped {
+            ui.separator();
+            ui.weak("Comprimir como");
+            grouped = true;
+        }
+        if ui.selectable_label(current == Some(t), t.name()).clicked() {
+            picked = Some(t);
+        }
+    }
+    picked
+}
+
+/// Nombre propuesto al comprimir varios elementos juntos.
+fn pack_name(paths: &[PathBuf]) -> String {
+    match paths {
+        [one] if one.is_dir() => file_name(one),
+        [one] => one
+            .file_stem()
+            .map_or_else(|| file_name(one), |s| s.to_string_lossy().into_owned()),
+        many => {
+            let parent = many[0].parent();
+            if many.iter().all(|p| p.parent() == parent) {
+                parent
+                    .map(file_name)
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| "archivos".into())
+            } else {
+                "archivos".into()
+            }
         }
     }
 }
@@ -1052,6 +1577,14 @@ impl eframe::App for App {
         if self.m.poll() || self.m.is_running() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+        if let Some(done) = self.m.task_done.take() {
+            let msg = done.message();
+            self.last_output = done.result.as_ref().ok().map(|(p, ..)| p.clone());
+            if let Some(Dialog::Contents(c)) = &mut self.dialog {
+                c.message = Some((done.result.is_ok(), msg.clone()));
+            }
+            self.notice = msg;
+        }
         // En una lista de archivos el texto no se selecciona: Mayús + clic es para elegir filas.
         ui.style_mut().interaction.selectable_labels = false;
         let dropped: Vec<PathBuf> = ui.input(|i| {
@@ -1122,7 +1655,26 @@ impl eframe::App for App {
                     if ui.add_enabled(!busy, egui::Button::new(options)).clicked() {
                         self.show_options = true;
                     }
+                    if sel.len() > 1
+                        && ui
+                            .add_enabled(!busy, egui::Button::new("Comprimir juntos…"))
+                            .on_hover_text(format!(
+                                "Crear un solo archivo comprimido con los {} seleccionados",
+                                sel.len()
+                            ))
+                            .clicked()
+                    {
+                        ev.action = Some(Action::PackMany(sel.clone()));
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(doing) = self.m.task_running() {
+                            if ui.button("Cancelar").clicked() {
+                                self.m.cancel();
+                            }
+                            ui.label(doing);
+                            ui.add(egui::Spinner::new());
+                            return;
+                        }
                         if busy {
                             if ui.button("Cancelar").clicked() {
                                 self.m.cancel();
@@ -1248,11 +1800,10 @@ impl eframe::App for App {
                     egui::ComboBox::from_id_salt("destino-seleccion")
                         .width(108.0)
                         .selected_text(shared.map_or("Varios", Target::name))
+                        .height(360.)
                         .show_ui(ui, |ui| {
-                            for t in common {
-                                if ui.selectable_label(Some(t) == shared, t.name()).clicked() {
-                                    ev.sel_target = Some(t);
-                                }
+                            if let Some(t) = target_list(ui, &common, shared) {
+                                ev.sel_target = Some(t);
                             }
                         });
                     ui.label("Aplicar a selección");
@@ -1304,6 +1855,9 @@ impl eframe::App for App {
             || ev.select_all.is_some();
         // Título de la ventana (también se ve en la barra de tareas): resume el estado.
         let title = match self.m.progress() {
+            _ if self.m.task_running().is_some() => {
+                format!("OwnConv — {}", self.m.task_running().unwrap_or_default())
+            }
             Some(p) if busy => format!(
                 "OwnConv — convirtiendo {} de {}",
                 (p.finished + 1).min(p.total),
@@ -1334,7 +1888,14 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
-    let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let pack = args
+        .first()
+        .is_some_and(|a| a.as_os_str() == onwc_engine::shell::PACK_FLAG);
+    if pack {
+        args.remove(0);
+    }
+    let files = args;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([800.0, 540.0])
@@ -1349,6 +1910,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "OwnConv",
         options,
-        Box::new(|cc| Ok(Box::new(App::new(cc, files)))),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, files, pack)))),
     )
 }
